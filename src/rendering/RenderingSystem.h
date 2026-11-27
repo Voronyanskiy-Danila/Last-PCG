@@ -12,6 +12,7 @@
 #include "CascadedShadowMaps.h"
 #include "GBuffer.h"
 #include "PostProcess.h"
+#include "TemporalAA.h"
 #include "GpuLightStructures.h"
 #include "ShadowStructures.h"
 #include "../particles/ParticleTypes.h"
@@ -45,7 +46,7 @@ public:
 
 	UINT DeferredSrvDescriptorsNeeded() const
 	{
-		return GBuffer::kRtCount + 2u + kIblSrvCount + PostProcess::kSrvCount;
+		return GBuffer::kRtCount + 2u + kIblSrvCount + PostProcess::kSrvCount + TemporalAA::kSrvCount;
 	}
 
 	static constexpr UINT kIblSrvCount = 3u;
@@ -71,7 +72,12 @@ public:
 		const DirectX::XMFLOAT3& camUpW,
 		const DirectX::XMFLOAT3& camForwardW,
 		float tanHalfFovY,
-		float aspect);
+		float aspect,
+		float atmEnabled,
+		float atmRayleigh,
+		float atmMie,
+		float atmMieG,
+		float atmAerial);
 
 	void InitializeShadows(ID3D12Device* device);
 	void ResizeShadows(ID3D12Device* device);
@@ -125,10 +131,9 @@ public:
 		DirectX::FXMVECTOR cameraUp);
 
 	D3D12_CPU_DESCRIPTOR_HANDLE SceneColorRtv() const { return m_post.SceneRtv(); }
-	bool UsesSceneColorTarget() const
-	{
-		return m_postVignetteEnabled || m_postChromaticEnabled || m_postGrayscaleEnabled;
-	}
+	ID3D12Resource* SceneColorResource() const { return m_post.SceneColorResource(); }
+	D3D12_RESOURCE_STATES& SceneColorState() { return m_post.SceneColorState(); }
+	bool UsesSceneColorTarget() const { return true; }
 	void SetPostVignetteEnabled(bool enabled) { m_postVignetteEnabled = enabled; }
 	void SetPostChromaticEnabled(bool enabled) { m_postChromaticEnabled = enabled; }
 	void SetPostGrayscaleEnabled(bool enabled) { m_postGrayscaleEnabled = enabled; }
@@ -138,6 +143,37 @@ public:
 
 	void SetUseBeckmannBrdf(bool enabled) { m_useBeckmannBrdf = enabled; }
 	bool UseBeckmannBrdf() const { return m_useBeckmannBrdf; }
+
+	// F12: toggles temporal accumulate only (raw = passthrough blit inside resolve).
+	void SetTaaAccumulate(bool accumulate)
+	{
+		if (accumulate != m_taa.Accumulate())
+			m_taa.MarkHistoryInvalid();
+		m_taa.SetAccumulate(accumulate);
+	}
+	bool TaaAccumulate() const { return m_taa.Accumulate(); }
+	TemporalAA& Taa() { return m_taa; }
+	const TemporalAA& Taa() const { return m_taa; }
+
+	void BlitSceneToBackBuffer(
+		ID3D12GraphicsCommandList* cmd,
+		ID3D12Resource* backBuffer,
+		D3D12_RESOURCE_STATES& backBufferState);
+
+	void RunTemporalAA(
+		ID3D12GraphicsCommandList* cmd,
+		ID3D12Resource* backBuffer,
+		D3D12_RESOURCE_STATES& backBufferState,
+		D3D12_CPU_DESCRIPTOR_HANDLE backBufferRtv,
+		ID3D12DescriptorHeap* srvHeap,
+		UINT deferredSrvHeapBase,
+		UINT srvDescriptorIncrement,
+		const D3D12_VIEWPORT& viewport,
+		const D3D12_RECT& scissor,
+		DirectX::FXMMATRIX prevViewProj,
+		DirectX::FXMMATRIX currViewProj,
+		DirectX::XMFLOAT2 jitterNDC,
+		bool writeThroughToBackBuffer);
 
 	void RunPostProcess(
 		ID3D12GraphicsCommandList* cmd,
@@ -159,8 +195,9 @@ private:
 
 	GBuffer m_gbuffer{};
 	PostProcess m_post{};
-	bool m_postVignetteEnabled = true;
-	bool m_postChromaticEnabled = true;
+	TemporalAA m_taa{};
+	bool m_postVignetteEnabled = false;
+	bool m_postChromaticEnabled = false;
 	bool m_postGrayscaleEnabled = false;
 	bool m_useBeckmannBrdf = false;
 

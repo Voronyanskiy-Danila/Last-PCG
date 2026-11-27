@@ -24,6 +24,7 @@
 #include "../math/BoundingBox.h"
 #include "../math/SceneFit.h"
 #include "../math/MathUtils.h"
+#include "../rendering/GBuffer.h"
 
 #include <Windows.h>
 
@@ -290,63 +291,28 @@ void ObjTexturesDemoApp::EnsureRockAssets()
 
 void ObjTexturesDemoApp::LoadModelAndTextures()
 {
-	std::wstring err;
-	ObjMeshData rockData;
-	ObjMeshData sponzaData;
-	ObjMeshData cerberusData;
-	const wchar_t* kRockObjPath = L"content/models/rock_07/rock_07.obj";
-	const wchar_t* kSponzaObjPath = L"content/models/sponza/sponza.obj";
-	const std::wstring kCerberusObjPath = ResolveContentPath(L"Stuff/Cerberus_by_Andrew_Maximov/Cerberus_PBR.obj");
+	// Terrain-only scene: no Sponza / rocks / Cerberus / fence / rain props.
+	mSceneGeo.reset();
+	mPropGeo.reset();
+	mRockGeo.reset();
+	mFenceGeo.reset();
+	mSceneSubmeshes.clear();
+	mPropSubmeshes.clear();
+	mRockSubmeshes.clear();
+	mInstances.clear();
+	mVisibleInstances.clear();
+	mMeshInstances.clear();
+	mBillboardInstances.clear();
+	mLightRainEnabled = false;
+	mLightRain.SetEnabled(false);
+	mBillboardLodEnabled = false;
+	mShadowDrawSponza = false;
+	mShadowDrawFence = false;
 
-	EnsureRockAssets();
-
-	if (!LoadWavefrontObj(kRockObjPath, rockData, err))
-	{
-		std::wstring msg = err;
-		msg += L"\n\nExpected: content/models/rock_07/rock_07.obj (+ .mtl, textures/).";
-		msg += L"\nRun: powershell -File tools/download_rock07.ps1";
-		throw DxException(E_FAIL, msg, AnsiToWString(__FILE__), __LINE__);
-	}
-	ApplyPipelineHints(rockData);
-	if (!LoadWavefrontObj(kSponzaObjPath, sponzaData, err))
-	{
-		std::wstring msg = err;
-		msg += L"\n\nExpected: content/models/sponza/sponza.obj (+ .mtl, textures/).";
-		throw DxException(E_FAIL, msg, AnsiToWString(__FILE__), __LINE__);
-	}
-	ApplyPipelineHints(sponzaData);
-
-	EnsureCerberusAssets();
-
-	{
-		namespace fs = std::filesystem;
-		const fs::path texDir =
-			ContentRoot() / L"Stuff" / L"Cerberus_by_Andrew_Maximov" / L"Textures";
-		if (!fs::exists(texDir / L"Cerberus_A.jpg"))
-		{
-			std::wstring msg = L"Cerberus textures missing under Stuff/Cerberus_by_Andrew_Maximov/Textures/.";
-			msg += L"\nRun: powershell -File tools/setup_cerberus.ps1";
-			msg += L"\nOr extract Stuff/PBR models.zip";
-			throw DxException(E_FAIL, msg, AnsiToWString(__FILE__), __LINE__);
-		}
-	}
-
-	if (!LoadWavefrontObj(kCerberusObjPath.c_str(), cerberusData, err))
-	{
-		std::wstring msg = err;
-		msg += L"\n\nExpected: Stuff/Cerberus_by_Andrew_Maximov/Cerberus_PBR.obj";
-		msg += L"\nRun: powershell -File tools/setup_cerberus.ps1";
-		throw DxException(E_FAIL, msg, AnsiToWString(__FILE__), __LINE__);
-	}
-	ApplyPipelineHints(cerberusData);
-
-	const UINT materialSlots = static_cast<UINT>(
-		(rockData.Materials.size() + sponzaData.Materials.size() + cerberusData.Materials.size() + 1u) *
-		4u);
-	// terrain: 2 consecutive SRVs (height + albedo), then deferred lighting SRVs
-	mTerrainHeightSrvIndex = 1u + materialSlots;
-	mTerrainAlbedoSrvIndex = mTerrainHeightSrvIndex + 1u;
-	mDeferredSrvHeapBase = mTerrainAlbedoSrvIndex + 1u;
+	// SRV layout: [0]=white, [1]=height, [2]=albedo, then deferred lighting SRVs.
+	mTerrainHeightSrvIndex = 1u;
+	mTerrainAlbedoSrvIndex = 2u;
+	mDeferredSrvHeapBase = 3u;
 	const UINT srvCount = mDeferredSrvHeapBase + mRenderer.DeferredSrvDescriptorsNeeded();
 	mBillboardInstanceSrvIndex = srvCount;
 	BuildDescriptorHeaps(srvCount + 1u);
@@ -354,153 +320,67 @@ void ObjTexturesDemoApp::LoadModelAndTextures()
 
 	mTextureGPU.assign(srvCount + 1u, {});
 	mTextureUploads.assign(srvCount + 1u, {});
-
 	LoadTextureToSrvSlot(0u, L"content/models/white.dds");
 
-	UINT nextSlot = 1u;
-	const std::unordered_map<std::string, int> rockMatToSrvBase = LoadMaterialTextureSets(rockData, nextSlot);
-	const std::unordered_map<std::string, int> sponzaMatToSrvBase = LoadMaterialTextureSets(sponzaData, nextSlot);
-	const std::unordered_map<std::string, int> cerberusMatToSrvBase = LoadMaterialTextureSets(cerberusData, nextSlot);
+	constexpr float kTerrainSize = 8000.0f;   // 5× previous 1600
+	constexpr float kHeightScale = 1100.0f;   // 5× previous 220
+	const XMFLOAT3 terrainOrigin = {
+		-0.5f * kTerrainSize,
+		-kHeightScale * 0.08f,
+		-0.5f * kTerrainSize};
+	mCourtyardAnchor = {0.f, 0.f, 0.f};
 
-	mRockGeo = BuildModelGeometry(rockData, "RockModel");
-	mSceneGeo = BuildModelGeometry(sponzaData, "SponzaModel");
-	mPropGeo = BuildModelGeometry(cerberusData, "CerberusProp");
-	mRockSubmeshes = BuildDrawSubmeshes(rockData, rockMatToSrvBase);
-	if (!mRockSubmeshes.empty())
+	DXGI_FORMAT terrainRtFormats[GBuffer::kRtCount]{};
+	for (UINT i = 0; i < GBuffer::kRtCount; ++i)
+		terrainRtFormats[i] = GBuffer::RtFormat(i);
+
+	mTerrain.Initialize(
+		md3dDevice.Get(),
+		mCommandList.Get(),
+		mSrvHeap.Get(),
+		mTerrainHeightSrvIndex,
+		mTerrainAlbedoSrvIndex,
+		mCbvSrvUavDescriptorSize,
+		terrainRtFormats,
+		GBuffer::kRtCount,
+		DXGI_FORMAT_D32_FLOAT);
+
+	const std::wstring rootW = ContentRoot().wstring();
+	mTerrain.LoadTextures(
+		md3dDevice.Get(),
+		mCommandList.Get(),
+		mSrvHeap.Get(),
+		mTerrainHeightSrvIndex,
+		mTerrainAlbedoSrvIndex,
+		mCbvSrvUavDescriptorSize,
+		rootW,
+		mTextureGPU,
+		mTextureUploads);
+
+	mTerrain.Build(terrainOrigin, kTerrainSize, kHeightScale);
+	mSceneWorldBounds = mTerrain.WorldBounds();
+	mSponzaWorldBounds = mSceneWorldBounds;
+
 	{
-		mRockBillboardMaterial = mRockSubmeshes[0];
-		mRockBillboardSrvBase = mRockBillboardMaterial.MaterialSrvBase;
-	}
-	mSceneSubmeshes = BuildDrawSubmeshes(sponzaData, sponzaMatToSrvBase);
-	mPropSubmeshes = BuildDrawSubmeshes(cerberusData, cerberusMatToSrvBase);
-
-	const Aabb sponzaLocalBounds = ComputeMeshLocalBounds(sponzaData);
-	mSponzaWorldBounds = sponzaLocalBounds;
-	mSceneWorldBounds = sponzaLocalBounds;
-	float courtyardFloorTopY = sponzaLocalBounds.Min.y;
-	if (!ComputeSponzaCourtyardAnchor(sponzaData, mCourtyardAnchor, &courtyardFloorTopY))
-	{
-		mCourtyardAnchor = {
-			(sponzaLocalBounds.Min.x + sponzaLocalBounds.Max.x) * 0.5f,
-			sponzaLocalBounds.Min.y,
-			(sponzaLocalBounds.Min.z + sponzaLocalBounds.Max.z) * 0.5f
-		};
-		courtyardFloorTopY = sponzaLocalBounds.Min.y;
-	}
-	mRenderer.SetParticleEmitter(mCourtyardAnchor);
-
-	// Масштаб камня под размер Sponza (чтобы не перекрывать целые арки/стены).
-	const Aabb rockLocalBounds = ComputeMeshLocalBounds(rockData);
-	const float rockExtent = (std::max)(
-		(std::max)(rockLocalBounds.Max.x - rockLocalBounds.Min.x, rockLocalBounds.Max.y - rockLocalBounds.Min.y),
-		rockLocalBounds.Max.z - rockLocalBounds.Min.z);
-	const float sponzaExtent = (std::max)(
-		(std::max)(sponzaLocalBounds.Max.x - sponzaLocalBounds.Min.x, sponzaLocalBounds.Max.y - sponzaLocalBounds.Min.y),
-		sponzaLocalBounds.Max.z - sponzaLocalBounds.Min.z);
-	const float rockTarget = (std::max)(4.0f, sponzaExtent * 0.04f);
-	const float rockScale = (rockExtent > 1e-5f) ? (rockTarget / rockExtent) : 1.0f;
-	const float instanceSpacing = (std::max)(rockTarget * 1.08f, 10.0f);
-
-	// Камни на крыше Sponza (низ меша = верх AABB здания + зазор).
-	const float rockFloorY = sponzaLocalBounds.Max.y + kRockClearanceAboveSponzaTop;
-	mRockClusterCenterY = rockFloorY + rockTarget * 0.55f;
-
-	const float rockViewSpan = (std::max)(mRockClusterCenterY - courtyardFloorTopY, rockTarget);
-	mBillboardLodDistance = (std::max)({
-		sponzaExtent * 0.75f,
-		rockViewSpan * 1.35f,
-		instanceSpacing * 12.0f,
-		kBillboardLodDistanceMin});
-	mRockTessNear = (std::max)(rockTarget * 3.5f, sponzaExtent * 0.12f);
-	mRockTessFar = (std::max)(sponzaExtent * 0.58f, mRockTessNear * 4.0f);
-
-	const float courtyardX = mCourtyardAnchor.x;
-	const float courtyardY = mCourtyardAnchor.y;
-	const float courtyardZ = mCourtyardAnchor.z;
-
-	mMeshLocalBounds = rockLocalBounds;
-	BuildSceneInstances(
-		rockLocalBounds,
-		rockScale,
-		rockFloorY,
-		{courtyardX, courtyardY, courtyardZ},
-		instanceSpacing);
-
-	const Aabb cerberusLocalBounds = ComputeMeshLocalBounds(cerberusData);
-	const float cerberusExtent = (std::max)(
-		(std::max)(cerberusLocalBounds.Max.x - cerberusLocalBounds.Min.x,
-			cerberusLocalBounds.Max.y - cerberusLocalBounds.Min.y),
-		cerberusLocalBounds.Max.z - cerberusLocalBounds.Min.z);
-	const float cerberusTarget = (std::max)(4.0f, sponzaExtent * 0.04f);
-	const float cerberusScale = (cerberusExtent > 1e-5f) ? (cerberusTarget / cerberusExtent) : 1.0f;
-	const XMFLOAT3 cerberusAnchor = {
-		courtyardX,
-		ComputeSponzaSecondFloorY(sponzaLocalBounds),
-		courtyardZ};
-	const XMMATRIX propWorld =
-		ComposeWorldOnFloor(cerberusLocalBounds, cerberusScale, XM_PI * 0.5f, cerberusAnchor);
-	XMStoreFloat4x4(&mPropWorld, propWorld);
-	mPropWorldBounds = TransformAabb(cerberusLocalBounds, propWorld);
-	mSceneWorldBounds.Merge(mPropWorldBounds);
-
-	mShadowSceneBounds = mSponzaWorldBounds;
-	mShadowSceneBounds.Merge(mPropWorldBounds);
-
-	const float courtyardHalfX =
-		(sponzaLocalBounds.Max.x - sponzaLocalBounds.Min.x) * 0.20f;
-	const float courtyardHalfZ =
-		(sponzaLocalBounds.Max.z - sponzaLocalBounds.Min.z) * 0.20f;
-	mLightRain.Configure(
-		mCourtyardAnchor,
-		courtyardFloorTopY + 0.05f,
-		courtyardHalfX,
-		courtyardHalfZ,
-		courtyardFloorTopY + 24.0f);
-
-	const UINT fenceSrvBase = nextSlot;
-	BuildAlphaFenceScene(fenceSrvBase, sponzaLocalBounds, sponzaExtent, courtyardFloorTopY);
-	mShadowSceneBounds.Merge(mFenceWorldBounds);
-
-	// Terrain: large heightfield under/around Sponza (quadtree LOD + frustum).
-	{
-		DXGI_FORMAT terrainRtFormats[GBuffer::kRtCount]{};
-		for (UINT i = 0; i < GBuffer::kRtCount; ++i)
-			terrainRtFormats[i] = GBuffer::RtFormat(i);
-
-		mTerrain.Initialize(
-			md3dDevice.Get(),
-			mCommandList.Get(),
-			mSrvHeap.Get(),
-			mTerrainHeightSrvIndex,
-			mTerrainAlbedoSrvIndex,
-			mCbvSrvUavDescriptorSize,
-			terrainRtFormats,
-			GBuffer::kRtCount,
-			DXGI_FORMAT_D32_FLOAT);
-
-		const std::wstring rootW = ContentRoot().wstring();
-		mTerrain.LoadTextures(
-			md3dDevice.Get(),
-			mCommandList.Get(),
-			mSrvHeap.Get(),
-			mTerrainHeightSrvIndex,
-			mTerrainAlbedoSrvIndex,
-			mCbvSrvUavDescriptorSize,
-			rootW,
-			mTextureGPU,
-			mTextureUploads);
-
-		const float terrainSize = (std::max)(sponzaExtent * 6.0f, 1200.0f);
-		const float heightScale = (std::max)(sponzaExtent * 0.22f, 80.0f);
-		const XMFLOAT3 terrainOrigin = {
-			mCourtyardAnchor.x - terrainSize * 0.5f,
-			courtyardFloorTopY - heightScale * 0.05f,
-			mCourtyardAnchor.z - terrainSize * 0.5f};
-		mTerrain.Build(terrainOrigin, terrainSize, heightScale);
-		mSceneWorldBounds.Merge(mTerrain.WorldBounds());
+		const float r = 2600.0f; // 5× previous 520
+		Aabb nearHills{};
+		nearHills.Min = {-r, terrainOrigin.y - 200.0f, -r};
+		nearHills.Max = {r, terrainOrigin.y + kHeightScale + 200.0f, r};
+		mShadowSceneBounds = nearHills;
 	}
 
 	FitCameraToScene();
+
+	mTaaDemoCube.Initialize(
+		md3dDevice.Get(),
+		mCommandList.Get(),
+		terrainRtFormats,
+		GBuffer::kRtCount,
+		DXGI_FORMAT_D32_FLOAT);
+	mTaaDemoCube.SetHome(
+		{mCourtyardAnchor.x, mCourtyardAnchor.y + 220.f, mCourtyardAnchor.z + 180.f},
+		85.f,
+		200.f);
 }
 
 void ObjTexturesDemoApp::BuildSceneInstances(
@@ -555,14 +435,15 @@ void ObjTexturesDemoApp::BuildSceneOctree()
 
 void ObjTexturesDemoApp::FitCameraToScene()
 {
-	const float cx = mCourtyardAnchor.x;
-	const float cz = mCourtyardAnchor.z;
-	const float cameraY = mCourtyardAnchor.y + 8.0f;
-	const float dist = 95.0f;
+	const Aabb& b = mTerrain.Ready() ? mTerrain.WorldBounds() : mSceneWorldBounds;
+	const float cx = 0.5f * (b.Min.x + b.Max.x);
+	const float cz = 0.5f * (b.Min.z + b.Max.z);
+	const float cy = b.Min.y + (b.Max.y - b.Min.y) * 0.35f + 80.0f;
+	const float dist = (std::max)((b.Max.x - b.Min.x) * 0.22f, 220.0f);
 
-	// Взгляд в центр двора (Cerberus, стены), не вверх на камни — иначе в кадре только небо.
-	mCameraPos = {cx, cameraY, cz - dist};
+	mCameraPos = {cx, cy, cz - dist};
 	mYaw = 0.f;
-	mPitch = 0.12f;
+	mPitch = 0.18f;
 	mSkipNextMouseLook = true;
+	mCourtyardAnchor = {cx, b.Min.y, cz};
 }

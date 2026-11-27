@@ -95,7 +95,46 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE prevInstance,
 ObjTexturesDemoApp::ObjTexturesDemoApp(HINSTANCE hInstance)
 : D3d12AppBase(hInstance)
 {
-	mMainWndCaption = L"PCG Lab 8";
+	mMainWndCaption = L"PCG Terrain + Atmosphere (Lab 3)";
+	// Углы солнца из начального mDirLightW (направление «куда светит»).
+	{
+		XMVECTOR sun = XMVector3Normalize(XMVectorNegate(XMLoadFloat3(&mDirLightW)));
+		XMFLOAT3 s{};
+		XMStoreFloat3(&s, sun);
+		mSunPitch = asinf((std::max)(-1.f, (std::min)(1.f, s.y)));
+		mSunYaw = atan2f(s.x, s.z);
+	}
+	ApplyAtmospherePreset(false);
+}
+
+void ObjTexturesDemoApp::SyncDirLightFromSunAngles()
+{
+	const float cp = cosf(mSunPitch);
+	const float sp = sinf(mSunPitch);
+	const float cy = cosf(mSunYaw);
+	const float sy = sinf(mSunYaw);
+	const XMFLOAT3 sun{sy * cp, sp, cy * cp};
+	mDirLightW = XMFLOAT3(-sun.x, -sun.y, -sun.z);
+}
+
+void ObjTexturesDemoApp::ApplyAtmospherePreset(bool dirty)
+{
+	mAtmDirtyPreset = dirty;
+	if (!dirty)
+	{
+		// Хорошая видимость, голубое небо, лёгкая дымка у горизонта.
+		mAtmRayleigh = 1.0f;
+		mAtmMie = 0.45f;
+		mAtmMieG = 0.76f;
+	}
+	else
+	{
+		// «Грязная»: больше аэрозолей → серая дымка и короче видимость,
+		// но без «чёрной дыры» от чрезмерной экстинкции солнца.
+		mAtmRayleigh = 1.1f;
+		mAtmMie = 2.2f;
+		mAtmMieG = 0.78f;
+	}
 }
 
 ObjTexturesDemoApp::~ObjTexturesDemoApp()
@@ -116,13 +155,6 @@ bool ObjTexturesDemoApp::Initialize()
 
 	mRenderer.Initialize(md3dDevice.Get(), mBackBufferFormat);
 	mRenderer.LoadIblTextures(md3dDevice.Get(), mCommandList.Get());
-	mRenderer.InitializeParticles(md3dDevice.Get(), 256u);
-	mLightRainCircles.Initialize(md3dDevice.Get(), mBackBufferFormat, 512u);
-	mDistantBillboards.Initialize(
-		md3dDevice.Get(),
-		mSrvHeap.Get(),
-		mBillboardInstanceSrvIndex,
-		mCbvSrvUavDescriptorSize);
 	mRenderer.ResizeGBuffer(md3dDevice.Get(), static_cast<UINT>(mClientWidth), static_cast<UINT>(mClientHeight));
 	RefreshDeferredSrvs();
 	BuildDeferredGeometryPipeline();
@@ -143,12 +175,26 @@ bool ObjTexturesDemoApp::Initialize()
 
 XMVECTOR ObjTexturesDemoApp::CameraForwardNormalized() const
 {
+	XMVECTOR forward, right, up;
+	CameraOrthonormalBasis(forward, right, up);
+	return forward;
+}
+
+void ObjTexturesDemoApp::CameraOrthonormalBasis(
+	XMVECTOR& outForward,
+	XMVECTOR& outRight,
+	XMVECTOR& outUp) const
+{
 	const float cp = cosf(mPitch);
 	const float sp = sinf(mPitch);
 	const float cy = cosf(mYaw);
 	const float sy = sinf(mYaw);
-	XMVECTOR v = XMVectorSet(sy * cp, sp, cy * cp, 0.f);
-	return XMVector3Normalize(v);
+
+	// Yaw-stable FPS basis: right stays horizontal, so LookTo never gimbal-locks
+	// near ±90° pitch (world-up LookAt would collapse and twist the sky horizon).
+	outForward = XMVector3Normalize(XMVectorSet(sy * cp, sp, cy * cp, 0.f));
+	outRight = XMVector3Normalize(XMVectorSet(cy, 0.f, -sy, 0.f));
+	outUp = XMVector3Normalize(XMVector3Cross(outForward, outRight));
 }
 
 void ObjTexturesDemoApp::OnResize()
@@ -166,6 +212,8 @@ void ObjTexturesDemoApp::OnResize()
 	mRenderer.ResizeShadows(md3dDevice.Get());
 	if (mSrvHeap)
 		RefreshDeferredSrvs();
+	mTaaDemoCube.InvalidateTemporal();
+	mTaaPrevViewProjInitialized = false;
 }
 
 // Каждый кадр: камера + матрицы + ObjectConstants → GPU (hull LOD, domain disp, PS debug)
@@ -175,16 +223,10 @@ void ObjTexturesDemoApp::Update(const FrameTimer& gt)
 	const float speedScale = mKeyBoost ? mCameraBoostMultiplier : 1.0f;
 	const float speed = mCameraSpeed * speedScale * dt;    // метры за кадр
 
-	XMVECTOR forward = CameraForwardNormalized();          // куда смотрит камера
+	XMVECTOR forward, right, up;
+	CameraOrthonormalBasis(forward, right, up);
 
 	static const XMVECTOR kWorldUp = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
-	XMVECTOR right = XMVector3Cross(kWorldUp, forward);    // вектор «вправо» для A/D
-	const float rightLenSq = XMVectorGetX(XMVector3LengthSq(right));
-	if (rightLenSq < 1e-8f)
-		right = XMVectorSet(1.0f, 0.0f, 0.0f, 0.0f);      // защита при взгляде вверх/вниз
-	else
-		right = XMVector3Normalize(right);
-
 	XMVECTOR pos = XMLoadFloat3(&mCameraPos);
 
 	if (mKeyW)
@@ -202,12 +244,36 @@ void ObjTexturesDemoApp::Update(const FrameTimer& gt)
 
 	XMStoreFloat3(&mCameraPos, pos);                       // новая позиция → gEyePosW в шейдере
 
-	const XMVECTOR lookAt = XMVectorAdd(pos, forward);
-	const XMMATRIX view = XMMatrixLookAtLH(pos, lookAt, kWorldUp);
+	const XMMATRIX view = XMMatrixLookToLH(pos, forward, up);
 	XMStoreFloat4x4(&mView, view);
 
 	const XMMATRIX proj = XMLoadFloat4x4(&mProj);
+	const XMMATRIX currVpStable = view * proj;
+	if (!mTaaPrevViewProjInitialized)
+	{
+		XMStoreFloat4x4(&mPrevViewProj, currVpStable);
+		mTaaPrevViewProjInitialized = true;
+	}
 	mFrustum.ExtractFromMatrix(view * proj);
+
+	// Halton jitter only while TAA accum is on (sub-pixel variation → smoother edges).
+	if (mRenderer.TaaAccumulate())
+	{
+		mTaaJitterNDC = mRenderer.Taa().ComputeJitterNDC(
+			mTaaFrameIndex,
+			static_cast<UINT>(mClientWidth),
+			static_cast<UINT>(mClientHeight));
+		XMFLOAT4X4 projF{};
+		XMStoreFloat4x4(&projF, proj);
+		projF._31 += mTaaJitterNDC.x;
+		projF._32 += mTaaJitterNDC.y;
+		XMStoreFloat4x4(&mProjJittered, XMLoadFloat4x4(&projF));
+	}
+	else
+	{
+		mTaaJitterNDC = {0.f, 0.f};
+		XMStoreFloat4x4(&mProjJittered, proj);
+	}
 
 	ObjectConstants obj{};
 	obj.EyePosW = mCameraPos;
@@ -222,18 +288,14 @@ void ObjTexturesDemoApp::Update(const FrameTimer& gt)
 	mSharedConstants.PerlinSeed = mPerlinSeed;
 	mSharedConstants.PerlinFrequency = 6.0f;
 
-	if (mLightRainEnabled)
-		mLightRain.Update(dt);
+	mTaaDemoCube.Tick(gt.TotalTime());
 
 	mDisplayFps = (dt > 1e-6f) ? (1.0f / dt) : 0.0f;
-
-	UpdateVisibility();
-	UpdateInstanceLod();
-	UpdateShadowCasters();
 
 	if (mTerrain.Ready())
 	{
 		mTerrain.Select(mFrustum, mCameraPos);
+		mTerrain.SelectShadowCasters(mCameraPos);
 		mTerrainVisiblePatches = mTerrain.VisiblePatchCount();
 	}
 	else
@@ -247,11 +309,7 @@ void ObjTexturesDemoApp::Update(const FrameTimer& gt)
 
 void ObjTexturesDemoApp::UploadSceneLights()
 {
-	std::vector<GpuLight> lights;
-	if (mLightRainEnabled)
-		mLightRain.AppendPointLights(lights);
-	lights.insert(lights.end(), mSceneLights.begin(), mSceneLights.end());
-	mRenderer.SetLights(lights.data(), static_cast<UINT>(lights.size()));
+	mRenderer.SetLights(mSceneLights.data(), static_cast<UINT>(mSceneLights.size()));
 }
 
 void ObjTexturesDemoApp::UpdateVisibility()
@@ -342,48 +400,24 @@ void ObjTexturesDemoApp::CullInstancesLinear()
 
 void ObjTexturesDemoApp::UpdateShadowCasters()
 {
-	mShadowDrawSponza = true;
-	mShadowDrawFence = true;
-
-	if (!mFrustumCullingEnabled)
-		return;
-
-	const XMMATRIX view = XMLoadFloat4x4(&mView);
-	const float aspect = AspectRatio();
-	const XMMATRIX viewProjExpanded = view * XMMatrixPerspectiveFovLH(
-		kCameraFovYRad * kShadowCullFovScale,
-		aspect,
-		kCameraNearZ,
-		kCameraFarZ);
-	const Aabb& shadowBounds =
-		mShadowSceneBounds.IsValid() ? mShadowSceneBounds : mSponzaWorldBounds;
-	mShadowDrawSponza = mSponzaWorldBounds.IsValid() &&
-		mFrustum.IntersectsAabb(shadowBounds, viewProjExpanded);
-	mShadowDrawFence = mFenceWorldBounds.IsValid() &&
-		mFrustum.IntersectsAabb(mFenceWorldBounds, viewProjExpanded);
+	mShadowDrawSponza = false;
+	mShadowDrawFence = false;
 }
 
 UINT ObjTexturesDemoApp::CountShadowDrawCalls() const
 {
-	const UINT sceneDraws =
-		(mShadowDrawSponza && mSceneGeo && !mSceneSubmeshes.empty())
-			? static_cast<UINT>(mSceneSubmeshes.size())
-			: 0u;
-	const UINT propDraws =
-		(mPropGeo && !mPropSubmeshes.empty()) ? static_cast<UINT>(mPropSubmeshes.size()) : 0u;
-	const UINT fenceDraws =
-		(mShadowDrawFence && mFenceGeo && mFenceSubmesh.IndexCount > 0u) ? 1u : 0u;
-	return (sceneDraws + propDraws + fenceDraws) * kShadowCascadeCount;
+	// Terrain shadows use a separate CB; model shadow slots unused.
+	return 0u;
 }
 
 void ObjTexturesDemoApp::UpdateCameraAttachedSpotLight()
 {
-	if (mSceneLights.size() < 2u || mSceneLights[1].Type != kLightTypeSpot)
+	if (mSceneLights.empty() || mSceneLights[0].Type != kLightTypeSpot)
 		return;
 
 	XMVECTOR forward = CameraForwardNormalized();
 
-	GpuLight& spot = mSceneLights[1];
+	GpuLight& spot = mSceneLights[0];
 	const XMVECTOR eye = XMLoadFloat3(&mCameraPos);
 	const XMVECTOR spotPos = XMVectorAdd(eye, XMVectorScale(forward, 2.0f));
 	XMStoreFloat3(&spot.Position, spotPos);
@@ -842,54 +876,18 @@ void ObjTexturesDemoApp::BuildDeferredGeometryPipeline()
 
 void ObjTexturesDemoApp::UpdateWindowCaption()
 {
-	wchar_t cap[192];
-	const wchar_t* vig = mRenderer.PostVignetteEnabled() ? L"on" : L"off";
-	const wchar_t* chr = mRenderer.PostChromaticEnabled() ? L"on" : L"off";
-	const wchar_t* gray = mRenderer.PostGrayscaleEnabled() ? L"on" : L"off";
-	const wchar_t* brdf = mRenderer.UseBeckmannBrdf() ? L"BKM" : L"GGX";
-	const wchar_t* vaseAnim = mVaseVertexAnimEnabled ? L"on" : L"off";
-	const wchar_t* lightRain = mLightRainEnabled ? L"on" : L"off";
-	const wchar_t* billboardLod = mBillboardLodEnabled ? L"on" : L"off";
-
-	if (mShadowDrawOverflow || mGeometryDrawOverflow)
-	{
-		const wchar_t* cbTag = mGeometryDrawOverflow ? L"geo CB!" : L"shd CB!";
-		swprintf_s(
-			cap,
-			192,
-			L"Lab 8 | %.0f FPS | rain %s vase %s | %s | vig %s chr %s gs %s | %s | ter %u",
-			mDisplayFps,
-			lightRain,
-			vaseAnim,
-			cbTag,
-			vig,
-			chr,
-			gray,
-			brdf,
-			mTerrainVisiblePatches);
-	}
-	else
-	{
-		swprintf_s(
-			cap,
-			192,
-			L"Lab 8 | %.0f FPS | rain %u/%u vase %s | perl %.0f | bb %u/%u %s | shd %u/%u | vig %s chr %s gs %s | %s | ter %u",
-			mDisplayFps,
-			mLightRain.LandedDropCount(),
-			mLightRain.ActiveDropCount(),
-			vaseAnim,
-			mPerlinSeed,
-			mBillboardCount,
-			mMeshLodCount,
-			billboardLod,
-			mShadowDrawSlotsUsed,
-			mShadowDrawCallsNeeded,
-			vig,
-			chr,
-			gray,
-			brdf,
-			mTerrainVisiblePatches);
-	}
+	wchar_t cap[320];
+	const wchar_t* atm = !mAtmEnabled ? L"off" : (mAtmDirtyPreset ? L"dirty" : L"clean");
+	const wchar_t* aerial = mAtmAerial ? L"on" : L"off";
+	swprintf_s(
+		cap,
+		320,
+		L"Atm %s (F2) aerial %s (F3) | F4 on/off | R %.2f (F5/F6) M %.2f (F7/F8) | sun F9/F11 F12 | %.0f FPS",
+		atm,
+		aerial,
+		mAtmRayleigh,
+		mAtmMie,
+		mDisplayFps);
 	SetWindowText(mhMainWnd, cap);
 }
 
@@ -907,18 +905,6 @@ void ObjTexturesDemoApp::RefreshDeferredSrvs()
 void ObjTexturesDemoApp::SetupSceneLights()
 {
 	mSceneLights.clear();
-
-	GpuLight pt{};
-	pt.Type = kLightTypePoint;
-	pt.Position = XMFLOAT3(0.f, 60.f, 0.f);
-	pt.Range = 400.f;
-	pt.Color = XMFLOAT3(1.f, 0.95f, 0.88f);
-	pt.Intensity = kLocalLightIntensity * 0.35f;
-	pt.Direction = XMFLOAT3(0.f, -1.f, 0.f);
-	pt.SpotInnerCos = 0.f;
-	pt.SpotOuterCos = 0.f;
-	pt.Padding = XMFLOAT2(0.f, 0.f);
-	mSceneLights.push_back(pt);
 
 	GpuLight sp{};
 	sp.Type = kLightTypeSpot;
@@ -940,56 +926,95 @@ LRESULT ObjTexturesDemoApp::MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 {
 	switch (msg)
 	{
+	// F10 comes as WM_SYSKEYDOWN (Windows menu key), not WM_KEYDOWN.
+	case WM_SYSKEYDOWN:
+		if (wParam == VK_F10 && (lParam & 0x40000000) == 0)
+		{
+			mTerrain.SetWireframeEnabled(!mTerrain.WireframeEnabled());
+			UpdateWindowCaption();
+			return 0;
+		}
+		break;
 	case WM_KEYDOWN:
 		if ((lParam & 0x40000000) == 0)
 		{
+			// Lab 3 атмосфера на F2–F9 / F11–F12 (F1 frustum, F10 wireframe)
 			if (wParam == VK_F2)
 			{
-				mRenderer.SetPostVignetteEnabled(!mRenderer.PostVignetteEnabled());
-				UpdateWindowCaption();
-				return 0;
-			}
-			if (wParam == VK_F4)
-			{
-				mRenderer.SetPostChromaticEnabled(!mRenderer.PostChromaticEnabled());
+				ApplyAtmospherePreset(!mAtmDirtyPreset);
 				UpdateWindowCaption();
 				return 0;
 			}
 			if (wParam == VK_F3)
 			{
-				mVaseVertexAnimEnabled = !mVaseVertexAnimEnabled;
+				mAtmAerial = !mAtmAerial;
+				UpdateWindowCaption();
+				return 0;
+			}
+			if (wParam == VK_F4)
+			{
+				mAtmEnabled = !mAtmEnabled;
 				UpdateWindowCaption();
 				return 0;
 			}
 			if (wParam == VK_F5)
 			{
-				mLightRainEnabled = !mLightRainEnabled;
-				mLightRain.SetEnabled(mLightRainEnabled);
-				UploadSceneLights();
+				mAtmRayleigh = (std::max)(0.0f, mAtmRayleigh - 0.1f);
 				UpdateWindowCaption();
 				return 0;
 			}
 			if (wParam == VK_F6)
 			{
-				mPerlinSeed += 1.0f;
+				mAtmRayleigh = (std::min)(8.0f, mAtmRayleigh + 0.1f);
 				UpdateWindowCaption();
 				return 0;
 			}
 			if (wParam == VK_F7)
 			{
-				mBillboardLodEnabled = !mBillboardLodEnabled;
+				mAtmMie = (std::max)(0.0f, mAtmMie - 0.25f);
 				UpdateWindowCaption();
 				return 0;
 			}
 			if (wParam == VK_F8)
 			{
-				mRenderer.SetPostGrayscaleEnabled(!mRenderer.PostGrayscaleEnabled());
+				mAtmMie = (std::min)(20.0f, mAtmMie + 0.25f);
 				UpdateWindowCaption();
 				return 0;
 			}
 			if (wParam == VK_F9)
 			{
-				mRenderer.SetUseBeckmannBrdf(!mRenderer.UseBeckmannBrdf());
+				mSunYaw -= 0.08f;
+				SyncDirLightFromSunAngles();
+				UpdateWindowCaption();
+				return 0;
+			}
+			if (wParam == VK_F10)
+			{
+				mTerrain.SetWireframeEnabled(!mTerrain.WireframeEnabled());
+				UpdateWindowCaption();
+				return 0;
+			}
+			if (wParam == VK_F11)
+			{
+				mSunYaw += 0.08f;
+				SyncDirLightFromSunAngles();
+				UpdateWindowCaption();
+				return 0;
+			}
+			if (wParam == VK_F12)
+			{
+				const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+				if (shift)
+					mSunPitch = (std::max)(0.05f, mSunPitch - 0.05f);
+				else
+					mSunPitch = (std::min)(1.45f, mSunPitch + 0.05f);
+				SyncDirLightFromSunAngles();
+				UpdateWindowCaption();
+				return 0;
+			}
+			if (wParam == 'M' || wParam == 'm')
+			{
+				mRenderer.Taa().SetDebugMotionVectors(!mRenderer.Taa().DebugMotionVectors());
 				UpdateWindowCaption();
 				return 0;
 			}
@@ -1034,13 +1059,6 @@ LRESULT ObjTexturesDemoApp::MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 			if ((lParam & 0x40000000) == 0)
 			{
 				mFrustumCullingEnabled = !mFrustumCullingEnabled;
-				UpdateWindowCaption();
-			}
-			return 0;
-		case VK_F3:
-			if ((lParam & 0x40000000) == 0)
-			{
-				mOctreeFrustumEnabled = !mOctreeFrustumEnabled;
 				UpdateWindowCaption();
 			}
 			return 0;

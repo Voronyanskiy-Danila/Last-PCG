@@ -52,6 +52,10 @@ struct DeferredLightingConstants
 	DirectX::XMFLOAT3 CamUpW{};
 	float Aspect = 1.0f;
 	DirectX::XMFLOAT3 CamForwardW{};
-	float _PadSky = 0.0f;
+	float AtmEnabled = 1.0f;   // 0 = простой procedural sky без атмосферы
+	float AtmRayleigh = 1.0f;  // сила рассеяния Рэлея
+	float AtmMie = 0.4f;       // сила рассеяния Ми (аэрозоли / дымка)
+	float AtmMieG = 0.76f;     // асимметрия Хеньи–Гринстейна (~0.76…0.85)
+	float AtmAerial = 1.0f;    // 1 = атмосферная перспектива на объектах
 };
-static_assert(sizeof(DeferredLightingConstants) == 112u, "DeferredLightingConstants size");
+static_assert(sizeof(DeferredLightingConstants) == 128u, "DeferredLightingConstants size");

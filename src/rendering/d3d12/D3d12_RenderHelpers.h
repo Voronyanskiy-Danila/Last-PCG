@@ -56,6 +56,15 @@ public:
 		UINT width,
 		UINT height,
 		Microsoft::WRL::ComPtr<ID3D12Resource>& uploadBuffer);
+
+	// R32_FLOAT heightfield — safe for VS SampleLevel (no sRGB).
+	static Microsoft::WRL::ComPtr<ID3D12Resource> CreateTexture2DFromR32(
+		ID3D12Device* device,
+		ID3D12GraphicsCommandList* cmdList,
+		const float* data,
+		UINT width,
+		UINT height,
+		Microsoft::WRL::ComPtr<ID3D12Resource>& uploadBuffer);
 };
 
 class DxException

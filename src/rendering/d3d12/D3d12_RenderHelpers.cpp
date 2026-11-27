@@ -83,16 +83,19 @@ ComPtr<ID3DBlob> Dx12Utils::CompileShader(
 	const HRESULT hr = D3DCompileFromFile(filename.c_str(), defines, D3D_COMPILE_STANDARD_FILE_INCLUDE,
 		entrypoint.c_str(), target.c_str(), compileFlags, 0, &byteCode, &errors);
 
-    if (errors != nullptr)
-    {
-        const auto* msg = (char*)errors->GetBufferPointer();
-        OutputDebugStringA(msg);
-        MessageBoxA(nullptr, msg, "HLSL compile error", MB_OK);
-    }
+	if (errors != nullptr)
+	{
+		const auto* msg = static_cast<char*>(errors->GetBufferPointer());
+		OutputDebugStringA(msg);
+		// FXC puts X4000 warnings in the error blob even when bytecode succeeds —
+		// only pop a dialog on hard compile failure.
+		if (FAILED(hr))
+			MessageBoxA(nullptr, msg, "HLSL compile error", MB_OK);
+	}
 
 	ThrowIfFailed(hr);
 
-    return byteCode;
+	return byteCode;
 }
 
 Microsoft::WRL::ComPtr<ID3D12Resource> Dx12Utils::CreateTexture2DFromRgba(
@@ -161,7 +164,85 @@ Microsoft::WRL::ComPtr<ID3D12Resource> Dx12Utils::CreateTexture2DFromRgba(
 	const auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(
 		texture.Get(),
 		D3D12_RESOURCE_STATE_COPY_DEST,
-		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	cmdList->ResourceBarrier(1u, &barrier);
+
+	return texture;
+}
+
+Microsoft::WRL::ComPtr<ID3D12Resource> Dx12Utils::CreateTexture2DFromR32(
+	ID3D12Device* device,
+	ID3D12GraphicsCommandList* cmdList,
+	const float* data,
+	UINT width,
+	UINT height,
+	Microsoft::WRL::ComPtr<ID3D12Resource>& uploadBuffer)
+{
+	using Microsoft::WRL::ComPtr;
+
+	ComPtr<ID3D12Resource> texture;
+
+	CD3DX12_HEAP_PROPERTIES defaultHeap(D3D12_HEAP_TYPE_DEFAULT);
+	CD3DX12_RESOURCE_DESC texDesc = CD3DX12_RESOURCE_DESC::Tex2D(
+		DXGI_FORMAT_R32_FLOAT,
+		width,
+		height,
+		1u,
+		1u);
+	ThrowIfFailed(device->CreateCommittedResource(
+		&defaultHeap,
+		D3D12_HEAP_FLAG_NONE,
+		&texDesc,
+		D3D12_RESOURCE_STATE_COPY_DEST,
+		nullptr,
+		IID_PPV_ARGS(texture.GetAddressOf())));
+
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+	UINT numRows = 0u;
+	UINT64 rowSizeBytes = 0u;
+	UINT64 uploadSize = 0u;
+	device->GetCopyableFootprints(
+		&texDesc, 0u, 1u, 0u, &footprint, &numRows, &rowSizeBytes, &uploadSize);
+
+	CD3DX12_HEAP_PROPERTIES uploadHeap(D3D12_HEAP_TYPE_UPLOAD);
+	CD3DX12_RESOURCE_DESC uploadDesc = CD3DX12_RESOURCE_DESC::Buffer(uploadSize);
+	ThrowIfFailed(device->CreateCommittedResource(
+		&uploadHeap,
+		D3D12_HEAP_FLAG_NONE,
+		&uploadDesc,
+		D3D12_RESOURCE_STATE_GENERIC_READ,
+		nullptr,
+		IID_PPV_ARGS(uploadBuffer.GetAddressOf())));
+
+	uint8_t* mapped = nullptr;
+	ThrowIfFailed(uploadBuffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)));
+	for (UINT y = 0u; y < height; ++y)
+	{
+		memcpy(
+			mapped + static_cast<size_t>(footprint.Footprint.RowPitch) * y,
+			data + static_cast<size_t>(width) * y,
+			static_cast<size_t>(width) * sizeof(float));
+	}
+	uploadBuffer->Unmap(0, nullptr);
+
+	CD3DX12_TEXTURE_COPY_LOCATION dstLoc{};
+	dstLoc.pResource = texture.Get();
+	dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	dstLoc.SubresourceIndex = 0u;
+
+	CD3DX12_TEXTURE_COPY_LOCATION srcLoc{};
+	srcLoc.pResource = uploadBuffer.Get();
+	srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+	srcLoc.PlacedFootprint = footprint;
+
+	cmdList->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+
+	const auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(
+		texture.Get(),
+		D3D12_RESOURCE_STATE_COPY_DEST,
+		D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 	cmdList->ResourceBarrier(1u, &barrier);
 
 	return texture;

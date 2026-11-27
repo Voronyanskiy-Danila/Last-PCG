@@ -74,12 +74,13 @@ void PostProcess::Resize(ID3D12Device* device, UINT width, UINT height)
 	if (!device || width == 0u || height == 0u)                 // некорректный resize — выход
 		return;
 
-	m_sceneColor.Reset();                                       // освободить старую текстуру сцены
-	m_tempColor.Reset();                                        // освободить промежуточный буфер
-	m_rtvHeap.Reset();                                          // освободить RTV heap
-	m_sceneState = D3D12_RESOURCE_STATE_RENDER_TARGET;          // сброс tracked state scene
-	m_tempState = D3D12_RESOURCE_STATE_RENDER_TARGET;           // сброс tracked state temp
-	CreateTargets(device);                                      // создать текстуры + RTV + локальные SRV
+	m_sceneColor.Reset();
+	m_tempColor.Reset();
+	m_rtvHeap.Reset();
+	m_srvHeap.Reset();
+	m_sceneState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+	m_tempState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+	CreateTargets(device);
 }
 
 // Resource barrier с отслеживанием текущего state (RT ↔ shader read)
@@ -140,17 +141,17 @@ void PostProcess::CreateTargets(ID3D12Device* device)
 	rtv.ptr += m_rtvIncrement;                                  // следующий slot в heap
 	device->CreateRenderTargetView(m_tempColor.Get(), nullptr, rtv); // RTV для tempColor
 
-	D3D12_DESCRIPTOR_HEAP_DESC srvDesc{};                       // локальный heap SRV (копируем в app heap)
-	srvDesc.NumDescriptors = 2u;                                // SRV scene + temp
-	srvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;      // SRV heap
-	srvDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;            // CPU-only, потом CopyDescriptors
-	ComPtr<ID3D12DescriptorHeap> srvHeap;                       // временный heap на время CreateTargets
-	ThrowIfFailed(device->CreateDescriptorHeap(&srvDesc, IID_PPV_ARGS(&srvHeap)));
-	m_sceneSrvCpu = srvHeap->GetCPUDescriptorHandleForHeapStart(); // CPU handle SRV scene
-	m_tempSrvCpu = m_sceneSrvCpu;                               // temp = следующий descriptor
+	// Persistent CPU-only SRV heap (must outlive CreateSrvs CopyDescriptors).
+	D3D12_DESCRIPTOR_HEAP_DESC srvDesc{};
+	srvDesc.NumDescriptors = 2u;
+	srvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+	srvDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+	ThrowIfFailed(device->CreateDescriptorHeap(&srvDesc, IID_PPV_ARGS(&m_srvHeap)));
+	m_sceneSrvCpu = m_srvHeap->GetCPUDescriptorHandleForHeapStart();
+	m_tempSrvCpu = m_sceneSrvCpu;
 	m_tempSrvCpu.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-	CreateColorSrv(device, m_sceneColor.Get(), m_rtFormat, m_sceneSrvCpu); // SRV scene
-	CreateColorSrv(device, m_tempColor.Get(), m_rtFormat, m_tempSrvCpu);  // SRV temp
+	CreateColorSrv(device, m_sceneColor.Get(), m_rtFormat, m_sceneSrvCpu);
+	CreateColorSrv(device, m_tempColor.Get(), m_rtFormat, m_tempSrvCpu);
 }
 
 // RTV для записи сцены (lighting/particles) — первый descriptor в m_rtvHeap
@@ -166,15 +167,15 @@ void PostProcess::CreateSrvs(
 	UINT descriptorIncrementSize,                                 // размер одного descriptor
 	ID3D12DescriptorHeap* shaderVisibleSrvHeap)                   // mSrvHeap приложения
 {
-	if (!device || !shaderVisibleSrvHeap || !m_sceneColor)      // ещё не Resize — выход
+	if (!device || !shaderVisibleSrvHeap || !m_sceneColor)
 		return;
 
+	// Write SRVs directly into the app heap (no dependency on a prior CopyDescriptors source).
 	D3D12_CPU_DESCRIPTOR_HANDLE dst = shaderVisibleSrvHeap->GetCPUDescriptorHandleForHeapStart();
-	dst.ptr += static_cast<SIZE_T>(heapOffsetFirst) * descriptorIncrementSize; // slot scene SRV
-	device->CopyDescriptorsSimple(1u, dst, m_sceneSrvCpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-
-	dst.ptr += descriptorIncrementSize;                         // slot temp SRV
-	device->CopyDescriptorsSimple(1u, dst, m_tempSrvCpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	dst.ptr += static_cast<SIZE_T>(heapOffsetFirst) * descriptorIncrementSize;
+	CreateColorSrv(device, m_sceneColor.Get(), m_rtFormat, dst);
+	dst.ptr += descriptorIncrementSize;
+	CreateColorSrv(device, m_tempColor.Get(), m_rtFormat, dst);
 }
 
 // Root signature + два PSO (общий VS, разные PS)

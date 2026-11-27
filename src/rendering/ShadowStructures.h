@@ -7,7 +7,7 @@ constexpr uint32_t kShadowCascadeCount = 3u;
 constexpr uint32_t kShadowMapSize = 2048u;
 constexpr uint32_t kMaxShadowDrawCalls = 4096u;
 constexpr float kShadowSplitLambda = 0.75f;
-constexpr float kShadowDepthBias = 0.00005f;
+constexpr float kShadowDepthBias = 0.0015f;
 
 struct ShadowDrawConstants
 {

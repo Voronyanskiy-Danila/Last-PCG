@@ -107,10 +107,12 @@ HRESULT LoadTextureImageFromFile12(
 	UpdateSubresources(cmdList, texture.Get(), textureUploadHeap.Get(), 0, 0, subresourceCount, subresources.data());
 
 	{
+		// VS+PS readable (terrain heightmap is sampled in the vertex shader).
 		auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(
 			texture.Get(),
 			D3D12_RESOURCE_STATE_COPY_DEST,
-			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+				D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 		cmdList->ResourceBarrier(1, &barrier);
 	}
 

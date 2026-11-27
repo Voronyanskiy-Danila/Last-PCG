@@ -25,8 +25,12 @@ struct TerrainConstants
 
 	DirectX::XMFLOAT3 AlbedoTint = {1.f, 1.f, 1.f};
 	float Roughness = 0.85f;
+
+	// 0 = textured, 1 = solid AlbedoTint (LOD / wire debug)
+	float VisualizeMode = 0.f;
+	DirectX::XMFLOAT3 _padViz = {0.f, 0.f, 0.f};
 };
-static_assert(sizeof(TerrainConstants) == 240u, "TerrainConstants must match terrain_gbuffer.hlsl");
+static_assert(sizeof(TerrainConstants) == 256u, "TerrainConstants must match terrain_gbuffer.hlsl");
 
 class TerrainRenderer
 {
@@ -65,6 +69,7 @@ public:
 		float heightScale);
 
 	void Select(const Frustum& frustum, const DirectX::XMFLOAT3& cameraPos);
+	void SelectShadowCasters(const DirectX::XMFLOAT3& cameraPos);
 
 	void DrawGBuffer(
 		ID3D12GraphicsCommandList* cmd,
@@ -75,28 +80,54 @@ public:
 		UINT heightSrvIndex,
 		UINT descriptorIncrement);
 
+	// Draw camera-selected patches into one shadow cascade (heightmap displacement).
+	void DrawShadow(
+		ID3D12GraphicsCommandList* cmd,
+		DirectX::CXMMATRIX lightViewProj,
+		ID3D12DescriptorHeap* srvHeap,
+		UINT heightSrvIndex,
+		UINT descriptorIncrement,
+		UINT cascadeIndex);
+
+	void SetWireframeEnabled(bool enabled) { mWireframeEnabled = enabled; }
+	void SetLodColorEnabled(bool enabled) { mLodColorEnabled = enabled; }
+	bool WireframeEnabled() const { return mWireframeEnabled; }
+	bool LodColorEnabled() const { return mLodColorEnabled; }
+
 	UINT VisiblePatchCount() const { return static_cast<UINT>(mVisible.size()); }
 	const Aabb& WorldBounds() const { return mTree.WorldBounds(); }
 	bool Ready() const { return m_pso != nullptr && m_geo != nullptr; }
+	bool ShadowReady() const { return m_psoShadow != nullptr && m_geo != nullptr && m_shadowCb != nullptr; }
 
 private:
 	void BuildGridMesh(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList);
 	void BuildPipeline(ID3D12Device* device, DXGI_FORMAT* rtvFormats, UINT rtvCount, DXGI_FORMAT dsvFormat);
+	void BuildShadowPipeline(ID3D12Device* device);
 	void GenerateHeightmapFiles(const std::wstring& terrainDir);
 	bool LoadCpuHeightFromBmp(const std::wstring& heightBmpPath);
 
 	TerrainQuadtree mTree{};
 	std::vector<TerrainPatch> mVisible;
+	std::vector<TerrainPatch> mShadowVisible;
 	std::vector<float> mHeightCpu; // [0,1] samples, size kHeightRes^2
 	float mHeightScale = 80.f;
 	float mBaseY = 0.f;
-	float mLodFactor = 2.2f;
+	// Smaller → coarser patches sooner (F11 shows red/yellow farther out).
+	float mLodFactor = 0.85f;
+	// Slightly coarser for shadow casters (cheaper, still covers mountains).
+	float mShadowLodFactor = 0.65f;
+	bool mWireframeEnabled = false;
+	bool mLodColorEnabled = false;
 
 	std::unique_ptr<MeshGeometry> m_geo;
 	Microsoft::WRL::ComPtr<ID3DBlob> m_vsBc;
 	Microsoft::WRL::ComPtr<ID3DBlob> m_psBc;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSig;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_pso;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_psoWire;
+	Microsoft::WRL::ComPtr<ID3DBlob> m_vsShadowBc;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_psoShadow;
 	std::unique_ptr<GpuUploadBuffer<TerrainConstants>> m_cb;
+	std::unique_ptr<GpuUploadBuffer<TerrainConstants>> m_shadowCb;
 	UINT m_cbElementSize = 0;
 };

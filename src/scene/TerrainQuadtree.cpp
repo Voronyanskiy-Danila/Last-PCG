@@ -138,18 +138,29 @@ void TerrainQuadtree::Select(
 	outPatches.clear();
 	if (mRoot < 0)
 		return;
-	SelectNode(mRoot, frustum, cameraPos, lodFactor, outPatches);
+	SelectNode(mRoot, &frustum, cameraPos, lodFactor, outPatches);
+}
+
+void TerrainQuadtree::SelectLodOnly(
+	const XMFLOAT3& cameraPos,
+	float lodFactor,
+	std::vector<TerrainPatch>& outPatches) const
+{
+	outPatches.clear();
+	if (mRoot < 0)
+		return;
+	SelectNode(mRoot, nullptr, cameraPos, lodFactor, outPatches);
 }
 
 void TerrainQuadtree::SelectNode(
 	int nodeIndex,
-	const Frustum& frustum,
+	const Frustum* frustum,
 	const XMFLOAT3& cameraPos,
 	float lodFactor,
 	std::vector<TerrainPatch>& outPatches) const
 {
 	const Node& node = mNodes[static_cast<size_t>(nodeIndex)];
-	if (!frustum.IntersectsAabb(node.Bounds))
+	if (frustum && !frustum->IntersectsAabb(node.Bounds))
 		return;
 
 	const float sizeXZ = node.Bounds.Max.x - node.Bounds.Min.x;

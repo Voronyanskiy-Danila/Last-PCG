@@ -194,7 +194,8 @@ void CascadedShadowMaps::BuildCascadeMatrices(
 		up = XMVectorSet(0.0f, 0.0f, 1.0f, 0.0f);
 
 	const XMVECTOR eye = XMLoadFloat3(&eyeWorld);
-	constexpr float kLightViewBackDist = 5000.0f;
+	// Pull light camera far enough behind that tall hill casters stay in front of the near plane.
+	constexpr float kLightViewBackDist = 8000.0f;
 
 	for (uint32_t cascade = 0u; cascade < kShadowCascadeCount; ++cascade)
 	{
@@ -236,6 +237,9 @@ void CascadedShadowMaps::BuildCascadeMatrices(
 
 		if (sceneBounds.IsValid())
 		{
+			// Extend light-space Z only so hills outside the slice still cast.
+			// Growing XY to the full terrain AABB (now ~8km) crushed texel density
+			// and caused whole-surface self-shadow acne.
 			const XMFLOAT3 boundsPts[8] = {
 				{sceneBounds.Min.x, sceneBounds.Min.y, sceneBounds.Min.z},
 				{sceneBounds.Max.x, sceneBounds.Min.y, sceneBounds.Min.z},
@@ -248,10 +252,6 @@ void CascadedShadowMaps::BuildCascadeMatrices(
 			for (const XMFLOAT3& p : boundsPts)
 			{
 				const XMVECTOR v = XMVector3TransformCoord(XMLoadFloat3(&p), lightView);
-				minX = (std::min)(minX, XMVectorGetX(v));
-				maxX = (std::max)(maxX, XMVectorGetX(v));
-				minY = (std::min)(minY, XMVectorGetY(v));
-				maxY = (std::max)(maxY, XMVectorGetY(v));
 				minZ = (std::min)(minZ, XMVectorGetZ(v));
 				maxZ = (std::max)(maxZ, XMVectorGetZ(v));
 			}

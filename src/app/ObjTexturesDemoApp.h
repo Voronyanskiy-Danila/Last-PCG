@@ -23,11 +23,10 @@
 // Homework terrain:
 //   Квадродерево LOD + frustum culling + heightmap tiles (TerrainRenderer)
 //
-// Lab 3:
-//   1) Rock 07 + normal/displacement maps
-//   2) Tessellation + displacement (deferred_tessellation.hlsl)
-//   3) Normal map → G-buffer → deferred_lighting.hlsl
-//   4) LOD tess по расстоянию (PatchConstantHS)
+// Lab 3 (атмосфера):
+//   Хоффман–Притам в deferred_lighting.hlsl — небо (Рэлей/Ми) + перспектива объектов
+//   F2 чистая/грязная, F3 перспектива, F4 вкл/выкл, F5/F6 Рэлей, F7/F8 Ми,
+//   F9/F11 азимут солнца, F12 / Shift+F12 высота солнца
 // =============================================================================
 
 #pragma once
@@ -44,6 +43,7 @@
 #include "LightRainCircleRenderer.h"
 #include "DistantBillboardRenderer.h"
 #include "TerrainRenderer.h"
+#include "MovingCubeRenderer.h"
 
 #include <string>
 #include <unordered_map>
@@ -158,7 +158,9 @@ class ObjTexturesDemoApp : public D3d12AppBase
 public:
 	static constexpr UINT kMaxObjectDrawCalls = 1024u;
 	static constexpr float kCameraNearZ = 0.5f;
-	static constexpr float kCameraFarZ = 5000.0f;
+	static constexpr float kCameraFarZ = 25000.0f;
+	// Keep CSM focused nearby so hill→Sponza shadows stay sharp.
+	static constexpr float kShadowCascadeFarZ = 9000.0f;
 	static constexpr float kCameraFovYRad = 0.25f * DirectX::XM_PI;
 	static constexpr float kShadowCullFovScale = 1.5f;
 
@@ -204,6 +206,8 @@ private:
 	void BuildDeferredGeometryPipeline();
 	void UpdateWindowCaption();
 	void RefreshDeferredSrvs();
+	void ApplyAtmospherePreset(bool dirty);
+	void SyncDirLightFromSunAngles();
 	void SetupSceneLights();
 	void BuildSceneInstances(
 		const Aabb& localBounds,
@@ -220,6 +224,7 @@ private:
 	UINT CountShadowDrawCalls() const;
 
 	XMVECTOR CameraForwardNormalized() const;
+	void CameraOrthonormalBasis(XMVECTOR& outForward, XMVECTOR& outRight, XMVECTOR& outUp) const;
 	void UpdateCameraAttachedSpotLight();
 	void UploadSceneLights();
 
@@ -300,6 +305,7 @@ private:
 	DrawSubmesh mRockBillboardMaterial{};
 
 	TerrainRenderer mTerrain{};
+	MovingCubeRenderer mTaaDemoCube{};
 	UINT mTerrainHeightSrvIndex = 0;
 	UINT mTerrainAlbedoSrvIndex = 0;
 	UINT mTerrainVisiblePatches = 0;
@@ -314,11 +320,28 @@ private:
 
 	XMFLOAT4X4 mView = MathUtils::Identity4x4();
 	XMFLOAT4X4 mProj = MathUtils::Identity4x4();
+	XMFLOAT4X4 mProjJittered = MathUtils::Identity4x4();
+	XMFLOAT4X4 mPrevViewProj = MathUtils::Identity4x4();
+	XMFLOAT2 mTaaJitterNDC = {0.f, 0.f};
+	UINT mTaaFrameIndex = 0;
+	bool mTaaPrevViewProjInitialized = false;
+	bool mTaaJitterEnabled = false; // Halton on _31/_32 causes 1/4 framing — keep off
 
 	float mYaw = 0.0f;
 	float mPitch = 0.0f;
 	XMFLOAT3 mCameraPos{};
-	XMFLOAT3 mDirLightW{0.35f, -0.85f, 0.38f};
+	// Low sun: long shadows from hills across terrain / onto Sponza.
+	// Direction light travels (sun is opposite). Mild elevation so flat ground gets N·L.
+	XMFLOAT3 mDirLightW{0.72f, -0.50f, 0.48f};
+	// Lab 3 атмосфера (Хоффман–Притам): углы солнца в мире + параметры среды.
+	float mSunYaw = 0.0f;
+	float mSunPitch = 0.55f;
+	bool mAtmEnabled = true;
+	bool mAtmAerial = true;
+	bool mAtmDirtyPreset = false;
+	float mAtmRayleigh = 1.0f;
+	float mAtmMie = 0.4f;
+	float mAtmMieG = 0.76f;
 
 	POINT mLastMousePos{};
 	bool mSkipNextMouseLook = false;

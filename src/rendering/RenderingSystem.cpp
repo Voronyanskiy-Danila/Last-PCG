@@ -105,6 +105,7 @@ void RenderingSystem::Initialize(ID3D12Device* device, DXGI_FORMAT backBufferFor
 	BuildLightingPipeline(device);
 	BuildShadowPipeline(device);
 	m_post.Initialize(device, backBufferFormat);
+	m_taa.Initialize(device, backBufferFormat);
 }
 
 void RenderingSystem::LoadIblTextures(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList)
@@ -805,6 +806,7 @@ void RenderingSystem::ResizeGBuffer(ID3D12Device* device, UINT width, UINT heigh
 {
 	m_gbuffer.Resize(device, width, height);
 	m_post.Resize(device, width, height);
+	m_taa.Resize(device, width, height);
 	m_gbIsSrvReadable = false;
 }
 
@@ -866,6 +868,95 @@ void RenderingSystem::CreateDeferredSrvs(
 
 	const UINT postSrvOffset = heapOffsetFirst + GBuffer::kRtCount + 2u + kIblSrvCount;
 	m_post.CreateSrvs(device, postSrvOffset, descriptorIncrementSize, shaderVisibleSrvHeap);
+	const UINT taaSrvOffset = postSrvOffset + PostProcess::kSrvCount;
+	m_taa.CreateSrvs(device, taaSrvOffset, descriptorIncrementSize, shaderVisibleSrvHeap);
+}
+
+void RenderingSystem::BlitSceneToBackBuffer(
+	ID3D12GraphicsCommandList* cmd,
+	ID3D12Resource* backBuffer,
+	D3D12_RESOURCE_STATES& backBufferState)
+{
+	ID3D12Resource* scene = SceneColorResource();
+	if (!cmd || !scene || !backBuffer)
+		return;
+
+	D3D12_RESOURCE_STATES& sceneState = SceneColorState();
+	if (sceneState != D3D12_RESOURCE_STATE_COPY_SOURCE)
+	{
+		auto b = CD3DX12_RESOURCE_BARRIER::Transition(
+			scene, sceneState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		cmd->ResourceBarrier(1u, &b);
+		sceneState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	}
+	if (backBufferState != D3D12_RESOURCE_STATE_COPY_DEST)
+	{
+		auto b = CD3DX12_RESOURCE_BARRIER::Transition(
+			backBuffer, backBufferState, D3D12_RESOURCE_STATE_COPY_DEST);
+		cmd->ResourceBarrier(1u, &b);
+		backBufferState = D3D12_RESOURCE_STATE_COPY_DEST;
+	}
+	cmd->CopyResource(backBuffer, scene);
+	{
+		auto b = CD3DX12_RESOURCE_BARRIER::Transition(
+			backBuffer, backBufferState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		cmd->ResourceBarrier(1u, &b);
+		backBufferState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+	}
+	{
+		auto b = CD3DX12_RESOURCE_BARRIER::Transition(
+			scene, sceneState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		cmd->ResourceBarrier(1u, &b);
+		sceneState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+	}
+}
+
+void RenderingSystem::RunTemporalAA(
+	ID3D12GraphicsCommandList* cmd,
+	ID3D12Resource* backBuffer,
+	D3D12_RESOURCE_STATES& backBufferState,
+	D3D12_CPU_DESCRIPTOR_HANDLE backBufferRtv,
+	ID3D12DescriptorHeap* srvHeap,
+	UINT deferredSrvHeapBase,
+	UINT srvDescriptorIncrement,
+	const D3D12_VIEWPORT& viewport,
+	const D3D12_RECT& scissor,
+	DirectX::FXMMATRIX prevViewProj,
+	DirectX::FXMMATRIX currViewProj,
+	DirectX::XMFLOAT2 jitterNDC,
+	bool writeThroughToBackBuffer)
+{
+	if (!cmd || !SceneColorResource())
+		return;
+
+	(void)srvHeap;
+	(void)deferredSrvHeapBase;
+	(void)srvDescriptorIncrement;
+
+	ID3D12Resource* dest = writeThroughToBackBuffer ? backBuffer : SceneColorResource();
+	D3D12_RESOURCE_STATES& destState =
+		writeThroughToBackBuffer ? backBufferState : SceneColorState();
+	const D3D12_CPU_DESCRIPTOR_HANDLE destRtv =
+		writeThroughToBackBuffer ? backBufferRtv : SceneColorRtv();
+
+	// World-pos GBuffer must stay readable for reprojection (left as SRV after lighting).
+	ID3D12Resource* worldPos = m_gbuffer.ColorTarget(2u);
+
+	m_taa.Resolve(
+		cmd,
+		SceneColorResource(),
+		SceneColorState(),
+		worldPos,
+		GBuffer::RtFormat(2u),
+		m_gbuffer.ColorTarget(3u),
+		dest,
+		destState,
+		destRtv,
+		viewport,
+		scissor,
+		prevViewProj,
+		currViewProj,
+		jitterNDC);
 }
 
 void RenderingSystem::RunPostProcess(
@@ -879,7 +970,7 @@ void RenderingSystem::RunPostProcess(
 	const D3D12_VIEWPORT& viewport,
 	const D3D12_RECT& scissor)
 {
-	if (!UsesSceneColorTarget())
+	if (!m_postVignetteEnabled && !m_postChromaticEnabled && !m_postGrayscaleEnabled)
 		return;
 
 	const UINT postSrvBase = deferredSrvHeapBase + GBuffer::kRtCount + 2u + kIblSrvCount;
@@ -924,7 +1015,12 @@ void RenderingSystem::UpdateLightingFrameConstants(
 	const XMFLOAT3& camUpW,
 	const XMFLOAT3& camForwardW,
 	float tanHalfFovY,
-	float aspect)
+	float aspect,
+	float atmEnabled,
+	float atmRayleigh,
+	float atmMie,
+	float atmMieG,
+	float atmAerial)
 {
 	DeferredLightingConstants c{};
 	c.EyeWorld = XMFLOAT4(eyeWorld.x, eyeWorld.y, eyeWorld.z, 1.f);
@@ -952,7 +1048,11 @@ void RenderingSystem::UpdateLightingFrameConstants(
 	c.CamForwardW = norm3(camForwardW);
 	c.TanHalfFovY = tanHalfFovY;
 	c.Aspect = (std::max)(aspect, 1e-3f);
-	c._PadSky = 0.f;
+	c.AtmEnabled = atmEnabled;
+	c.AtmRayleigh = atmRayleigh;
+	c.AtmMie = atmMie;
+	c.AtmMieG = atmMieG;
+	c.AtmAerial = atmAerial;
 	m_lightingCb->CopyData(0, c);
 }
 

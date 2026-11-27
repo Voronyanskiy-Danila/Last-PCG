@@ -17,6 +17,8 @@ public:
 	void Resize(ID3D12Device* device, UINT width, UINT height);
 
 	D3D12_CPU_DESCRIPTOR_HANDLE SceneRtv() const;
+	ID3D12Resource* SceneColorResource() const { return m_sceneColor.Get(); }
+	D3D12_RESOURCE_STATES& SceneColorState() { return m_sceneState; }
 	void CreateSrvs(
 		ID3D12Device* device,
 		UINT heapOffsetFirst,
@@ -53,6 +55,7 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_sceneColor;
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_tempColor;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_rtvHeap;
+	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_srvHeap;
 	UINT m_rtvIncrement = 0;
 
 	D3D12_CPU_DESCRIPTOR_HANDLE m_sceneSrvCpu{};

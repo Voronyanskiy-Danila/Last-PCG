@@ -43,7 +43,11 @@ cbuffer LightingCB : register(b0)
 	float3 gCamUpW;
 	float  gAspect;
 	float3 gCamForwardW;
-	float  gPadSky;
+	float  gAtmEnabled;
+	float  gAtmRayleigh;
+	float  gAtmMie;
+	float  gAtmMieG;
+	float  gAtmAerial;
 };
 
 cbuffer ShadowLightingCB : register(b1)
@@ -88,13 +92,14 @@ float GetViewDepth(float3 worldPos)
 
 uint SelectCascade(float viewDepth)
 {
+	uint cascade = 2u;
 	if (viewDepth < gCascadeSplits.x)
-		return 0u;
-	if (viewDepth < gCascadeSplits.y)
-		return 1u;
-	if (viewDepth < gCascadeSplits.z)
-		return 2u;
-	return 2u;
+		cascade = 0u;
+	else if (viewDepth < gCascadeSplits.y)
+		cascade = 1u;
+	else if (viewDepth < gCascadeSplits.z)
+		cascade = 2u;
+	return cascade;
 }
 
 float SampleShadowPcf(uint cascade, float3 worldPos)
@@ -105,56 +110,59 @@ float SampleShadowPcf(uint cascade, float3 worldPos)
 	uv.y = 1.0f - uv.y;
 
 	float depth = saturate(proj.z);
+	float shadow = 1.0f;
 
-	if (any(uv < 0.0f) || any(uv > 1.0f))
-		return 1.0f;
-
-	float shadow = 0.0f;
-	[unroll]
-	for (int y = -1; y <= 1; ++y)
+	if (!any(uv < 0.0f) && !any(uv > 1.0f))
 	{
+		shadow = 0.0f;
 		[unroll]
-		for (int x = -1; x <= 1; ++x)
+		for (int y = -1; y <= 1; ++y)
 		{
-			float2 offset = float2(x, y) * gShadowMapInvSize;
-			shadow += gShadowMap.SampleCmpLevelZero(
-				gShadowSampler,
-				float3(uv + offset, (float)cascade),
-				depth - gShadowBias);
+			[unroll]
+			for (int x = -1; x <= 1; ++x)
+			{
+				float2 offset = float2(x, y) * gShadowMapInvSize;
+				shadow += gShadowMap.SampleCmpLevelZero(
+					gShadowSampler,
+					float3(uv + offset, (float)cascade),
+					depth - gShadowBias);
+			}
 		}
+		shadow /= 9.0f;
 	}
-	return shadow / 9.0f;
+	return shadow;
 }
 
 float CalcDirectionalShadow(float3 worldPos)
 {
-	if (dot(worldPos, worldPos) < 1e-4f)
-		return 1.0f;
-
-	const float viewDepth = GetViewDepth(worldPos);
-	uint cascade = SelectCascade(viewDepth);
-	float s = SampleShadowPcf(cascade, worldPos);
-
-	if (cascade > 0u)
+	float result = 1.0f;
+	if (dot(worldPos, worldPos) >= 1e-4f)
 	{
-		float blendEnd;
-		float blendRange;
-		if (cascade == 1u)
-		{
-			blendEnd = gCascadeSplits.x;
-			blendRange = max(blendEnd - gCameraNear, 1e-3f);
-		}
-		else
-		{
-			blendEnd = gCascadeSplits.y;
-			blendRange = max(blendEnd - gCascadeSplits.x, 1e-3f);
-		}
-		const float t = saturate((viewDepth - (blendEnd - blendRange * 0.15f)) / (blendRange * 0.15f));
-		const float sPrev = SampleShadowPcf(cascade - 1u, worldPos);
-		s = lerp(sPrev, s, t);
-	}
+		const float viewDepth = GetViewDepth(worldPos);
+		uint cascade = SelectCascade(viewDepth);
+		float s = SampleShadowPcf(cascade, worldPos);
 
-	return s;
+		if (cascade > 0u)
+		{
+			float blendEnd;
+			float blendRange;
+			if (cascade == 1u)
+			{
+				blendEnd = gCascadeSplits.x;
+				blendRange = max(blendEnd - gCameraNear, 1e-3f);
+			}
+			else
+			{
+				blendEnd = gCascadeSplits.y;
+				blendRange = max(blendEnd - gCascadeSplits.x, 1e-3f);
+			}
+			const float t = saturate((viewDepth - (blendEnd - blendRange * 0.15f)) / (blendRange * 0.15f));
+			const float sPrev = SampleShadowPcf(cascade - 1u, worldPos);
+			s = lerp(sPrev, s, t);
+		}
+		result = s;
+	}
+	return result;
 }
 
 float DistributionGGX(float3 N, float3 H, float roughness)
@@ -186,11 +194,14 @@ float DistributionBeckmann(float3 N, float3 H, float roughness)
 	float a2 = a * a;
 	float NdotH = saturate(dot(N, H));
 	float NdotH2 = NdotH * NdotH;
-	if (NdotH2 < 1e-4)
-		return 0.0;
-	float tan2 = (1.0 - NdotH2) / NdotH2;
-	float expTerm = exp(-tan2 / max(a2, 1e-4));
-	return expTerm / max(kPi * a2 * NdotH2 * NdotH2, 1e-4);
+	float result = 0.0;
+	if (NdotH2 >= 1e-4)
+	{
+		float tan2 = (1.0 - NdotH2) / NdotH2;
+		float expTerm = exp(-tan2 / max(a2, 1e-4));
+		result = expTerm / max(kPi * a2 * NdotH2 * NdotH2, 1e-4);
+	}
+	return result;
 }
 
 float GeometrySchlickBeckmann(float NdotX, float roughness)
@@ -238,30 +249,32 @@ float3 EvaluatePBR(
 	float atten)
 {
 	float NdotL = saturate(dot(N, L));
-	if (NdotL <= 0.0)
-		return float3(0, 0, 0);
+	float3 result = float3(0, 0, 0);
+	if (NdotL > 0.0)
+	{
+		float3 H = normalize(V + L);
+		float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
 
-	float3 H = normalize(V + L);
-	float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+		const bool useBeckmann = gUseBeckmann > 0.5;
+		float NDF = useBeckmann
+			? DistributionBeckmann(N, H, roughness)
+			: DistributionGGX(N, H, roughness);
+		float G = useBeckmann
+			? GeometrySmithBeckmann(N, V, L, roughness)
+			: GeometrySmith(N, V, L, roughness);
+		float3 F = FresnelSchlick(saturate(dot(H, V)), F0);
 
-	const bool useBeckmann = gUseBeckmann > 0.5;
-	float NDF = useBeckmann
-		? DistributionBeckmann(N, H, roughness)
-		: DistributionGGX(N, H, roughness);
-	float G = useBeckmann
-		? GeometrySmithBeckmann(N, V, L, roughness)
-		: GeometrySmith(N, V, L, roughness);
-	float3 F = FresnelSchlick(saturate(dot(H, V)), F0);
+		float3 numerator = NDF * G * F;
+		float denom = max(4.0 * saturate(dot(N, V)) * NdotL, 1e-4);
+		float3 specular = numerator / denom;
 
-	float3 numerator = NDF * G * F;
-	float denom = max(4.0 * saturate(dot(N, V)) * NdotL, 1e-4);
-	float3 specular = numerator / denom;
+		float3 kS = F;
+		float3 kD = (1.0 - kS) * (1.0 - metallic);
+		float3 diffuse = kD * albedo / kPi;
 
-	float3 kS = F;
-	float3 kD = (1.0 - kS) * (1.0 - metallic);
-	float3 diffuse = kD * albedo / kPi;
-
-	return (diffuse + specular) * radiance * NdotL * atten;
+		result = (diffuse + specular) * radiance * NdotL * atten;
+	}
+	return result;
 }
 
 // Split-sum IBL (irradiance + prefiltered env + BRDF LUT from Stuff/)
@@ -290,16 +303,105 @@ float3 EvaluateIBL(
 	return (kD * diffuse + specular) * ao;
 }
 
-// Procedural sky along a world-space camera ray (basis uploaded from CPU each frame).
-float3 SampleEnvironmentBackground(float2 uv)
+float3 CameraRayDirection(float2 uv)
 {
 	float2 ndc = float2(uv.x * 2.f - 1.f, 1.f - uv.y * 2.f);
-
-	float3 dirW = normalize(
+	return normalize(
 		gCamForwardW
 		+ gCamRightW * (ndc.x * gTanHalfFovY * gAspect)
 		+ gCamUpW * (ndc.y * gTanHalfFovY));
+}
 
+float3 SunDirectionW()
+{
+	float dLen2 = dot(gDirLightDirection.xyz, gDirLightDirection.xyz);
+	if (dLen2 > 1e-8)
+		return normalize(-gDirLightDirection.xyz);
+	return float3(0.0, 1.0, 0.0);
+}
+
+// Preetham relative optical mass (зенитный угол → удлинение оптического пути).
+float RelativeOpticalMass(float cosZenith)
+{
+	float c = saturate(cosZenith);
+	float zenithDeg = degrees(acos(c));
+	return 1.0 / (c + 0.15 * pow(max(93.885 - zenithDeg, 1e-3), -1.253));
+}
+
+// Фаза Рэлея (молекулы воздуха).
+float RayleighPhase(float cosTheta)
+{
+	return (3.0 / (16.0 * kPi)) * (1.0 + cosTheta * cosTheta);
+}
+
+// Фаза Ми ≈ Хеньи–Гринстейн (аэрозоли); g ∈ (0,1) — вперёд.
+float MiePhaseHG(float cosTheta, float g)
+{
+	float g2 = g * g;
+	float num = (1.0 - g2) * (1.0 + cosTheta * cosTheta);
+	float den = (2.0 + g2) * pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4), 1.5);
+	return (3.0 / (8.0 * kPi)) * (num / den);
+}
+
+// Коэффициенты рассеяния (1/м): Рэлей ∝ λ^-4, Ми почти серый.
+void AtmosphereBetas(out float3 betaR, out float3 betaM)
+{
+	// Физические σR для RGB (~680/550/440 нм), слегка усилены под масштаб сцены.
+	const float3 kBetaR0 = float3(5.8e-6, 13.5e-6, 33.1e-6) * 10.0;
+	const float3 kBetaM0 = float3(2.0e-5, 2.0e-5, 2.0e-5) * 10.0;
+	betaR = kBetaR0 * max(gAtmRayleigh, 0.0);
+	betaM = kBetaM0 * max(gAtmMie, 0.0);
+}
+
+// Экстинкция солнечного света: полный β·s_zenith с demo-scale даёт почти 0 → чёрный кадр.
+float3 SunExtinction(float3 betaR, float3 betaM, float3 sunDir)
+{
+	float sunMass = RelativeOpticalMass(sunDir.y);
+	const float kZenithR = 8400.0;
+	const float kZenithM = 1250.0;
+	// Мягче физического пути: сохраняем красноватый закат, не гасим сцену.
+	const float kSunOdScale = 0.18;
+	float3 od = (betaR * (sunMass * kZenithR) + betaM * (sunMass * kZenithM)) * kSunOdScale;
+	float3 sunFex = exp(-od);
+	return max(sunFex, float3(0.12, 0.10, 0.08));
+}
+
+// Ми: смесь HG (гало у солнца) и изотропной фазы (серая дымка по всему небу).
+float MiePhaseHaze(float cosTheta, float g)
+{
+	float hg = MiePhaseHG(cosTheta, saturate(g));
+	float iso = 1.0 / (4.0 * kPi);
+	return lerp(iso, hg, 0.65);
+}
+
+// Хоффман–Притам: однократное рассеяние, плотность ≈ const у поверхности.
+// L = L0 * Fex + Lin, Fex = exp(-(βR+βM)·s)
+void HoffmanScatter(
+	float3 viewDir,
+	float3 sunDir,
+	float distanceM,
+	float3 surfaceLin,
+	out float3 outColor,
+	out float3 outExtinction)
+{
+	float3 betaR, betaM;
+	AtmosphereBetas(betaR, betaM);
+	float3 betaE = betaR + betaM + 1e-6;
+
+	float cosTheta = dot(viewDir, sunDir);
+	float phaseR = RayleighPhase(cosTheta);
+	float phaseM = MiePhaseHaze(cosTheta, gAtmMieG);
+
+	float3 Fex = exp(-betaE * max(distanceM, 0.0));
+	float3 Esun = gDirColorIntensity.xyz * gDirColorIntensity.w * SunExtinction(betaR, betaM, sunDir);
+
+	float3 Lin = ((betaR * phaseR + betaM * phaseM) / betaE) * Esun * (1.0 - Fex);
+	outExtinction = Fex;
+	outColor = surfaceLin * Fex + Lin;
+}
+
+float3 SampleSimpleSky(float3 dirW, float3 sunDir)
+{
 	const float elev = dirW.y;
 	const float3 zenith = float3(0.20, 0.42, 0.82);
 	const float3 horizon = float3(0.72, 0.80, 0.92);
@@ -308,15 +410,55 @@ float3 SampleEnvironmentBackground(float2 uv)
 		? lerp(horizon, zenith, pow(saturate(elev), 0.35))
 		: lerp(horizon, ground, pow(saturate(-elev), 0.55));
 
-	float3 sunDir = float3(0.0, 1.0, 0.0);
-	float dLen2 = dot(gDirLightDirection.xyz, gDirLightDirection.xyz);
-	if (dLen2 > 1e-8)
-		sunDir = normalize(-gDirLightDirection.xyz);
-
 	float sunDot = saturate(dot(dirW, sunDir));
 	sky += pow(sunDot, 256.0) * float3(1.4, 1.15, 0.75);
 	sky += pow(sunDot, 6.0) * float3(0.45, 0.28, 0.12);
 	return sky;
+}
+
+float3 SampleAtmosphereSky(float3 dirW, float3 sunDir)
+{
+	float3 betaR, betaM;
+	AtmosphereBetas(betaR, betaM);
+
+	float mass = RelativeOpticalMass(dirW.y);
+	const float kZenithR = 8400.0;
+	const float kZenithM = 1250.0;
+	float sR = mass * kZenithR;
+	float sM = mass * kZenithM;
+
+	float cosTheta = dot(dirW, sunDir);
+	float phaseR = RayleighPhase(cosTheta);
+	float phaseM = MiePhaseHaze(cosTheta, gAtmMieG);
+
+	float3 Esun = gDirColorIntensity.xyz * gDirColorIntensity.w * SunExtinction(betaR, betaM, sunDir);
+
+	// Разные оптические пути для Рэлея и Ми (внутренняя «сфера» Ми).
+	float3 FexR = exp(-betaR * sR);
+	float3 FexM = exp(-betaM * sM);
+	float3 sky = Esun * (phaseR * (1.0 - FexR) + phaseM * (1.0 - FexM));
+
+	// Диск / гало солнца — яркая область в мировом направлении на солнце.
+	float sunDot = saturate(dot(dirW, sunDir));
+	sky += pow(sunDot, 512.0) * Esun * 4.0;
+	sky += pow(sunDot, 16.0) * Esun * 0.45;
+
+	if (dirW.y < 0.0)
+	{
+		float3 ground = float3(0.08, 0.07, 0.06);
+		float3 dummyExt;
+		HoffmanScatter(dirW, sunDir, 1200.0, ground, sky, dummyExt);
+	}
+	return max(sky, 0.0);
+}
+
+float3 SampleEnvironmentBackground(float2 uv)
+{
+	float3 dirW = CameraRayDirection(uv);
+	float3 sunDir = SunDirectionW();
+	if (gAtmEnabled > 0.5)
+		return SampleAtmosphereSky(dirW, sunDir);
+	return SampleSimpleSky(dirW, sunDir);
 }
 
 float4 PS_Light(VSQuadOut pin, float4 posSs : SV_Position) : SV_Target
@@ -342,8 +484,9 @@ float4 PS_Light(VSQuadOut pin, float4 posSs : SV_Position) : SV_Target
 
 	float4 mx = gBufMatExtra.Sample(gPointClamp, uv);
 	float roughness = max(mx.r, 0.04);
-	float metallic = saturate(mx.g);
-	float ao = saturate(mx.b);
+	const bool packedVel = mx.w > 0.99;
+	float metallic = packedVel ? 0.0 : saturate(mx.g);
+	float ao = packedVel ? 1.0 : saturate(mx.b);
 
 	float3 eye = gEyeWorld.xyz;
 	float3 vw = eye - pw;
@@ -358,6 +501,12 @@ float4 PS_Light(VSQuadOut pin, float4 posSs : SV_Position) : SV_Target
 	{
 		float3 L = normalize(-dd);
 		float3 sunCol = gDirColorIntensity.xyz * gDirColorIntensity.w;
+		if (gAtmEnabled > 0.5)
+		{
+			float3 betaR, betaM;
+			AtmosphereBetas(betaR, betaM);
+			sunCol *= SunExtinction(betaR, betaM, L);
+		}
 		float shadow = CalcDirectionalShadow(pw);
 		Lo += EvaluatePBR(N, V, L, albedo, roughness, metallic, sunCol, shadow);
 	}
@@ -410,6 +559,18 @@ float4 PS_Light(VSQuadOut pin, float4 posSs : SV_Position) : SV_Target
 	}
 
 	float3 hdrLinear = Lo + EvaluateIBL(N, V, albedo, roughness, metallic, ao);
+
+	// Атмосферная перспектива: Бугер–Ламберт–Бер + in-scatter до tone mapping.
+	if (gAtmEnabled > 0.5 && gAtmAerial > 0.5)
+	{
+		float3 sunDir = SunDirectionW();
+		float3 viewDir = -V; // от камеры к поверхности
+		float dist = sqrt(max(vLen2, 0.0));
+		float3 atmCol;
+		float3 atmExt;
+		HoffmanScatter(viewDir, sunDir, dist, hdrLinear, atmCol, atmExt);
+		hdrLinear = atmCol;
+	}
 
 	return float4(ReinhardToneMap(hdrLinear), 1.f);
 }

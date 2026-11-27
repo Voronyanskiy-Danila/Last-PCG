@@ -33,17 +33,16 @@ struct VSOutput
 
 float3 ApplyVaseVertexAnimShadow(float3 posL)
 {
-	if (gVertexAnimEnable < 0.5f)
-		return posL;
-
-	const float wave = sin(gVertexAnimTime * gVertexAnimSpeed + gVertexAnimPhase);
-	const float sy = 1.0 + gVertexAnimAmp * wave;
-	const float sxz = rsqrt(max(sy, 0.2));
-
 	float3 animated = posL;
-	animated.y = gVertexAnimPivotY + (animated.y - gVertexAnimPivotY) * sy;
-	animated.x = gVertexAnimPivotX + (animated.x - gVertexAnimPivotX) * sxz;
-	animated.z = gVertexAnimPivotZ + (animated.z - gVertexAnimPivotZ) * sxz;
+	if (gVertexAnimEnable >= 0.5f)
+	{
+		const float wave = sin(gVertexAnimTime * gVertexAnimSpeed + gVertexAnimPhase);
+		const float sy = 1.0 + gVertexAnimAmp * wave;
+		const float sxz = rsqrt(max(sy, 0.2));
+		animated.y = gVertexAnimPivotY + (animated.y - gVertexAnimPivotY) * sy;
+		animated.x = gVertexAnimPivotX + (animated.x - gVertexAnimPivotX) * sxz;
+		animated.z = gVertexAnimPivotZ + (animated.z - gVertexAnimPivotZ) * sxz;
+	}
 	return animated;
 }
 

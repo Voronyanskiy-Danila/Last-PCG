@@ -34,6 +34,12 @@ public:
 		float lodFactor,
 		std::vector<TerrainPatch>& outPatches) const;
 
+	// LOD only (no frustum) — for shadow casters that may sit outside the camera.
+	void SelectLodOnly(
+		const DirectX::XMFLOAT3& cameraPos,
+		float lodFactor,
+		std::vector<TerrainPatch>& outPatches) const;
+
 	const Aabb& WorldBounds() const { return mWorldBounds; }
 	int MaxDepth() const { return mMaxDepth; }
 	uint32_t NodeCount() const { return static_cast<uint32_t>(mNodes.size()); }
@@ -66,7 +72,7 @@ private:
 		float& outMin01, float& outMax01) const;
 	void SelectNode(
 		int nodeIndex,
-		const Frustum& frustum,
+		const Frustum* frustum, // nullptr = no frustum cull
 		const DirectX::XMFLOAT3& cameraPos,
 		float lodFactor,
 		std::vector<TerrainPatch>& outPatches) const;

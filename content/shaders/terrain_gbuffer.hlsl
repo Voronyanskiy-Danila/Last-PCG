@@ -16,6 +16,9 @@ cbuffer TerrainCB : register(b0)
 
 	float3   gAlbedoTint;
 	float    gRoughness;
+
+	float    gVisualizeMode; // 0 textured, 1 solid tint
+	float3   gPadViz;
 };
 
 Texture2D    gHeightMap : register(t0);
@@ -40,7 +43,8 @@ struct PSInput
 
 float SampleHeight(float2 uv)
 {
-	return gHeightMap.SampleLevel(gSamLinear, uv, 0).r;
+	// R32_FLOAT heightfield uploaded from CPU; mip 0 only.
+	return gHeightMap.SampleLevel(gSamLinear, saturate(uv), 0).r;
 }
 
 float3 DisplacedPosL(float2 localXZ, float2 hmUv)
@@ -64,7 +68,8 @@ PSInput VS_Terrain(VSInput vin)
 	const float eps = 1.0 / 64.0;
 	float3 pR = DisplacedPosL(vin.PosL.xz + float2(eps, 0), hmUv + float2(eps * gUvSize.x, 0));
 	float3 pU = DisplacedPosL(vin.PosL.xz + float2(0, eps), hmUv + float2(0, eps * gUvSize.y));
-	float3 nL = normalize(cross(pR - posL, pU - posL)); // CW winding → +Y for D3D default front face
+	// Flat patch: (pU-p)×(pR-p) → +Y. The reverse order flipped normals and killed N·L.
+	float3 nL = normalize(cross(pU - posL, pR - posL));
 
 	if (isSkirt)
 		nL = float3(0, 1, 0);
@@ -75,6 +80,16 @@ PSInput VS_Terrain(VSInput vin)
 	vout.PosH = mul(float4(posL, 1.0), gWorldViewProj);
 	vout.TexC = hmUv;
 	return vout;
+}
+
+// Depth-only for cascaded shadow maps (same displacement as VS_Terrain).
+float4 VS_TerrainShadow(VSInput vin) : SV_POSITION
+{
+	float2 hmUv = gUvOrigin + vin.Tex * gUvSize;
+	float3 posL = DisplacedPosL(vin.PosL.xz, hmUv);
+	if (vin.PosL.y < 0.0)
+		posL.y -= max(gHeightScale * 0.4, 25.0);
+	return mul(float4(posL, 1.0), gWorldViewProj);
 }
 
 struct GBufferOut
@@ -88,10 +103,14 @@ struct GBufferOut
 GBufferOut PS_Terrain(PSInput pin)
 {
 	GBufferOut o;
-	float3 albedo = gAlbedoMap.Sample(gSamLinear, pin.TexC).rgb * gAlbedoTint;
+	float3 albedo = (gVisualizeMode > 0.5)
+		? gAlbedoTint
+		: gAlbedoMap.Sample(gSamLinear, pin.TexC).rgb * gAlbedoTint;
 	o.Albedo = float4(albedo, 1.0);
 	o.Normal = float4(normalize(pin.NormalW), 0.0);
 	o.Position = float4(pin.PosW, 1.0);
-	o.MatExtra = float4(gRoughness, 0.0, 1.0, 0.0);
+	// Debug viz: low roughness, non-metal so tint stays bright after lighting
+	float rough = (gVisualizeMode > 0.5) ? 0.35 : gRoughness;
+	o.MatExtra = float4(rough, 0.0, 1.0, 0.0);
 	return o;
 }
