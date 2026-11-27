@@ -31,9 +31,14 @@ void MovingCubeRenderer::SetHome(const XMFLOAT3& home, float halfExtent, float t
 
 void MovingCubeRenderer::Tick(float totalTimeSec)
 {
+	// Lab 4: собственное время анимации, чтобы можно было поставить на паузу (P).
+	const float dt = (m_lastTotalTime < 0.f) ? 0.f : (totalTimeSec - m_lastTotalTime);
+	m_lastTotalTime = totalTimeSec;
+	if (!m_paused)
+		m_animTime += dt;
 	m_center = m_home;
-	m_center.z += std::sinf(totalTimeSec * m_animSpeed) * m_travelAmplitude;
-	m_spinY = totalTimeSec * 0.55f;
+	m_center.z += std::sinf(m_animTime * m_animSpeed) * m_travelAmplitude;
+	m_spinY = m_animTime * 0.55f;
 }
 
 XMMATRIX MovingCubeRenderer::WorldMatrix() const

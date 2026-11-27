@@ -16,7 +16,7 @@ struct CubeGBufferConstants
 	DirectX::XMFLOAT4X4 PrevWorldViewProj = MathUtils::Identity4x4();
 
 	DirectX::XMFLOAT3 EyePosW = {0.f, 0.f, 0.f};
-	float _pad0 = 0.f;
+	float Emissive = 0.f; // Lab 4: излучение материала (cube_gbuffer.hlsl gEmissive)
 	DirectX::XMFLOAT3 Albedo = {0.92f, 0.38f, 0.28f};
 	float Roughness = 0.35f;
 };
@@ -47,12 +47,15 @@ public:
 
 	bool Ready() const { return m_geo != nullptr && m_pso != nullptr; }
 	DirectX::XMFLOAT3 Center() const { return m_center; }
+	// Lab 4: та же матрица идёт в экземпляр TLAS (тень обновляется при движении).
+	DirectX::XMMATRIX WorldMatrix() const;
+	void SetPaused(bool paused) { m_paused = paused; }
+	bool Paused() const { return m_paused; }
 
 private:
 	void BuildMesh(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList);
 	void BuildPipeline(ID3D12Device* device, DXGI_FORMAT* rtvFormats, UINT rtvCount, DXGI_FORMAT dsvFormat);
 	void BuildShadowPipeline(ID3D12Device* device);
-	DirectX::XMMATRIX WorldMatrix() const;
 
 	std::unique_ptr<MeshGeometry> m_geo;
 	std::unique_ptr<GpuUploadBuffer<CubeGBufferConstants>> m_cb;
@@ -72,6 +75,9 @@ private:
 	float m_travelAmplitude = 140.f;
 	float m_animSpeed = 0.85f;
 	float m_spinY = 0.f;
+	bool m_paused = false;
+	float m_animTime = 0.f;
+	float m_lastTotalTime = -1.f;
 	DirectX::XMFLOAT4X4 m_prevWorldViewProj = MathUtils::Identity4x4();
 	bool m_prevWvpValid = false;
 };

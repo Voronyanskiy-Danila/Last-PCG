@@ -381,6 +381,10 @@ void ObjTexturesDemoApp::LoadModelAndTextures()
 		{mCourtyardAnchor.x, mCourtyardAnchor.y + 220.f, mCourtyardAnchor.z + 180.f},
 		85.f,
 		200.f);
+
+	// Lab 4: площадка для RT теней (переносит туда же движущийся куб) + камера.
+	BuildRtShadowScene();
+	MoveCameraToRtArea();
 }
 
 void ObjTexturesDemoApp::BuildSceneInstances(

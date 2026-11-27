@@ -61,3 +61,21 @@ add_custom_command(TARGET DirectX12CustomLib POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CONTENT_SRC_DIR}" "${CONTENT_DST_DIR}"
         VERBATIM
 )
+
+# --- 3) Lab 4: DXC runtime (SM 6.5 / Inline Ray Tracing) рядом с exe ---
+# Ищем dxcompiler.dll и dxil.dll в Windows SDK; при отсутствии приложение
+# само попробует найти их в SDK во время запуска (DxcShaderCompiler.cpp).
+file(GLOB _DXC_CANDIDATES "C:/Program Files (x86)/Windows Kits/10/bin/*/x64/dxcompiler.dll")
+list(SORT _DXC_CANDIDATES ORDER DESCENDING)
+list(GET _DXC_CANDIDATES 0 _DXC_DLL)
+set(_DXIL_DLL "C:/Program Files (x86)/Windows Kits/10/Redist/D3D/x64/dxil.dll")
+if (_DXC_DLL)
+    add_custom_command(TARGET DirectX12CustomLib POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_DXC_DLL}" "$<TARGET_FILE_DIR:DirectX12CustomLib>"
+            VERBATIM)
+endif ()
+if (EXISTS "${_DXIL_DLL}")
+    add_custom_command(TARGET DirectX12CustomLib POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_DXIL_DLL}" "$<TARGET_FILE_DIR:DirectX12CustomLib>"
+            VERBATIM)
+endif ()

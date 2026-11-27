@@ -12,6 +12,7 @@
 #include "CascadedShadowMaps.h"
 #include "GBuffer.h"
 #include "PostProcess.h"
+#include "RtShadows.h"
 #include "TemporalAA.h"
 #include "GpuLightStructures.h"
 #include "ShadowStructures.h"
@@ -46,7 +47,8 @@ public:
 
 	UINT DeferredSrvDescriptorsNeeded() const
 	{
-		return GBuffer::kRtCount + 2u + kIblSrvCount + PostProcess::kSrvCount + TemporalAA::kSrvCount;
+		return GBuffer::kRtCount + 2u + kIblSrvCount + PostProcess::kSrvCount + TemporalAA::kSrvCount +
+			RtShadows::kDescriptorCount;
 	}
 
 	static constexpr UINT kIblSrvCount = 3u;
@@ -102,6 +104,13 @@ public:
 	UINT ShadowDrawCbElementSize() const { return m_shadowDrawCbElementSize; }
 
 	const CascadedShadowMaps& Shadows() const { return m_shadows; }
+
+	// Lab 4 — мягкие RT тени (Inline Ray Tracing)
+	RtShadows& Rt() { return m_rt; }
+	const RtShadows& Rt() const { return m_rt; }
+	void UpdateRtLightingConstants(const RtLightingConstants& c) { m_rtLightingCb->CopyData(0, c); }
+	// Привязывает b2 (RtLightingCB) и t9 (видимость RT) к lighting root signature.
+	void BindRtLighting(ID3D12GraphicsCommandList* cmd);
 
 	void TransitionGbufferToRenderTarget(ID3D12GraphicsCommandList* cmd);
 	void TransitionGbufferToPixelShader(ID3D12GraphicsCommandList* cmd);
@@ -218,6 +227,8 @@ private:
 	UINT m_shadowDrawCbElementSize = 0u;
 
 	CascadedShadowMaps m_shadows{};
+	RtShadows m_rt{};
+	std::unique_ptr<GpuUploadBuffer<RtLightingConstants>> m_rtLightingCb;
 	Microsoft::WRL::ComPtr<ID3DBlob> m_shadowVsBc;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rsShadow;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_psoShadow;

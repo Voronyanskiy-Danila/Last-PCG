@@ -19,6 +19,9 @@ void ObjTexturesDemoApp::Draw(const FrameTimer& gt)
 	ID3D12DescriptorHeap* heaps[] = {mSrvHeap.Get()};
 	mCommandList->SetDescriptorHeaps(static_cast<UINT>(_countof(heaps)), heaps);
 	RunDeferredGeometryPass();
+	// Lab 4: G-buffer → SRV, затем compute RT теней (TLAS + трассировка + шумодав).
+	mRenderer.TransitionGbufferToPixelShader(mCommandList.Get());
+	RunRtShadowPass();
 	RunDeferredLightingPass();
 
 	const bool post =
@@ -178,6 +181,13 @@ void ObjTexturesDemoApp::RunShadowPass()
 				XMMatrixTranspose(XMLoadFloat4x4(&shadowLit.LightViewProj[cascade]));
 			mTaaDemoCube.DrawShadow(cmd, lightViewProj, cascade);
 		}
+
+		if (mRtBoxes.Ready())
+		{
+			const XMMATRIX lightViewProj =
+				XMMatrixTranspose(XMLoadFloat4x4(&shadowLit.LightViewProj[cascade]));
+			mRtBoxes.DrawShadow(cmd, lightViewProj, cascade);
+		}
 	}
 
 	mShadowDrawSlotsUsed = shadowCbSlot;
@@ -212,6 +222,12 @@ void ObjTexturesDemoApp::RunDeferredGeometryPass()
 	{
 		mTaaDemoCube.DrawGBuffer(cmd, view, proj, mCameraPos);
 		mTaaDemoCube.EndFrame(view, proj);
+	}
+
+	if (mRtBoxes.Ready())
+	{
+		mRtBoxes.DrawGBuffer(cmd, view, proj, mCameraPos);
+		mRtBoxes.EndFrame(view, proj);
 	}
 }
 
@@ -278,6 +294,8 @@ void ObjTexturesDemoApp::RunDeferredLightingPass()
 	const CD3DX12_GPU_DESCRIPTOR_HANDLE lightSrv =
 		mRenderer.LightingSrvGpuStart(mSrvHeap.Get(), mDeferredSrvHeapBase, srvIncr);
 	cmd->SetGraphicsRootDescriptorTable(2u, lightSrv);
+	UploadRtLightingConstants();
+	mRenderer.BindRtLighting(cmd);
 
 	cmd->IASetVertexBuffers(0u, 0u, nullptr);
 	cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -296,6 +314,7 @@ void ObjTexturesDemoApp::SubmitCommandListPresentAndFlush()
 
 	ID3D12CommandList* cmdsLists[] = {mCommandList.Get()};
 	mCommandQueue->ExecuteCommandLists(_countof(cmdsLists), cmdsLists);
+	CaptureBackBufferIfRequested();
 
 	ThrowIfFailed(mSwapChain->Present(0, 0));
 	mCurrBackBuffer = (mCurrBackBuffer + 1) % SwapChainBufferCount;

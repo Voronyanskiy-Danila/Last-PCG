@@ -9,7 +9,9 @@ DXGI_FORMAT GBuffer::RtFormat(UINT i)
 	static constexpr DXGI_FORMAT kFormats[kRtCount] = {
 		DXGI_FORMAT_R8G8B8A8_UNORM,
 		DXGI_FORMAT_R16G16B16A16_FLOAT,
-		DXGI_FORMAT_R16G16B16A16_FLOAT,
+		// Lab 4: world position в FP32 — FP16 на дистанции ~4000 даёт шаг ~2-4 ед.,
+		// что ломает старт теневого луча (самопересечения).
+		DXGI_FORMAT_R32G32B32A32_FLOAT,
 		DXGI_FORMAT_R8G8B8A8_UNORM,
 	};
 	return kFormats[(std::min)(i, kRtCount - 1u)];

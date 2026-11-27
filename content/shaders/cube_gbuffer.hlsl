@@ -8,7 +8,7 @@ cbuffer CubeCB : register(b0)
 	float4x4 gPrevWorldViewProj;
 
 	float3   gEyePosW;
-	float    gPad0;
+	float    gEmissive;   // Lab 4: излучение материала (0..1) → albedo.a = 1 - e
 	float3   gAlbedo;
 	float    gRoughness;
 };
@@ -72,7 +72,7 @@ float4 VS_CubeShadow(VSInput vin) : SV_POSITION
 GBufferOut PS_Cube(PSInput pin)
 {
 	GBufferOut o;
-	o.Albedo = float4(gAlbedo, 1.0);
+	o.Albedo = float4(gAlbedo, 1.0 - saturate(gEmissive));
 	o.Normal = float4(normalize(pin.NormalW), 0.0);
 	o.Position = float4(pin.PosW, 1.0);
 	// w=1 → packed velocity in .gb (UNORM-safe); lighting skips metallic/ao on these pixels.

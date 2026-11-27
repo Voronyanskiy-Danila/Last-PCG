@@ -27,6 +27,14 @@
 //   Хоффман–Притам в deferred_lighting.hlsl — небо (Рэлей/Ми) + перспектива объектов
 //   F2 чистая/грязная, F3 перспектива, F4 вкл/выкл, F5/F6 Рэлей, F7/F8 Ми,
 //   F9/F11 азимут солнца, F12 / Shift+F12 высота солнца
+//
+// Лабораторная 4 (мягкие RT тени, Inline Ray Tracing / DXR 1.1):
+//   BLAS: террейн + единичный куб; TLAS: террейн, боксы площадки, движущийся куб.
+//   1 нет теней | 2 RT жёсткие | 3 RT мягкие | 4 CSM (shadow maps, для сравнения)
+//   O солнце/сферический свет, [ ] размер источника, J/K лучей на пиксель,
+//   N временное накопление, B пространственный фильтр, V вид (свет/маска/радиус),
+//   PgUp/PgDn высота парящей плиты, P пауза куба, G камера к площадке,
+//   стрелки/Home/End — сдвиг сферического источника, L фонарик камеры, Y TAA.
 // =============================================================================
 
 #pragma once
@@ -44,6 +52,7 @@
 #include "DistantBillboardRenderer.h"
 #include "TerrainRenderer.h"
 #include "MovingCubeRenderer.h"
+#include "RtDemoBoxes.h"
 
 #include <string>
 #include <unordered_map>
@@ -236,6 +245,19 @@ private:
 	void RunDeferredLightingPass();
 	void SubmitCommandListPresentAndFlush();
 
+	// Lab 4 — мягкие RT тени
+	void BuildRtShadowScene();
+	void BuildRtAccelerationStructures();
+	void UpdateRtShadowScene();
+	void RunRtShadowPass();
+	void UploadRtLightingConstants();
+	void MoveCameraToRtArea();
+	bool HandleRtShadowKey(WPARAM key, bool firstPress);
+	int EffectiveShadowMode() const;
+	// Скриптовые скриншоты для отчёта: запуск с флагом --lab4-shots
+	void UpdateShotScript();
+	void CaptureBackBufferIfRequested();
+
 	ComPtr<ID3D12RootSignature> mRootSignature = nullptr;
 	ComPtr<ID3D12DescriptorHeap> mSrvHeap = nullptr;
 
@@ -306,6 +328,31 @@ private:
 
 	TerrainRenderer mTerrain{};
 	MovingCubeRenderer mTaaDemoCube{};
+
+	// Lab 4 — площадка и параметры RT теней
+	RtDemoBoxes mRtBoxes{};
+	UINT mBoxPlatform = 0, mBoxPillar = 0, mBoxContact = 0, mBoxPlate = 0, mBoxMarker = 0;
+	XMFLOAT3 mRtAreaCenter{};
+	float mRtAreaTop = 0.f;
+	float mPlateHeight = 140.f;
+	UINT mBlasTerrain = 0, mBlasCube = 0;
+	bool mRtSceneReady = false;
+	int mShadowMode = 3;        // 0 нет, 1 CSM, 2 RT hard, 3 RT soft
+	int mShadowDebugView = 0;   // 0 освещение, 1 маска видимости, 2 радиус фильтра
+	RtLightType mRtLightType = RtLightType::Sun;
+	float mSunAngularRadiusDeg = 1.5f;
+	float mSphereRadius = 40.f;
+	XMFLOAT3 mSphereLightPos{};
+	UINT mRtRaysPerPixel = 4u;
+	bool mRtTemporal = true;
+	bool mRtSpatial = true;
+	bool mFlashlightEnabled = false;
+	UINT mRtFrameIndex = 0u;
+	bool mShotMode = false;
+	int mShotStep = -1;
+	int mShotFrame = 0;
+	bool mCaptureThisFrame = false;
+	std::wstring mCapturePath;
 	UINT mTerrainHeightSrvIndex = 0;
 	UINT mTerrainAlbedoSrvIndex = 0;
 	UINT mTerrainVisiblePatches = 0;

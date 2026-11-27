@@ -95,7 +95,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE prevInstance,
 ObjTexturesDemoApp::ObjTexturesDemoApp(HINSTANCE hInstance)
 : D3d12AppBase(hInstance)
 {
-	mMainWndCaption = L"PCG Terrain + Atmosphere (Lab 3)";
+	mMainWndCaption = L"PCG Lab 4 — soft RT shadows";
 	// Углы солнца из начального mDirLightW (направление «куда светит»).
 	{
 		XMVECTOR sun = XMVector3Normalize(XMVectorNegate(XMLoadFloat3(&mDirLightW)));
@@ -105,6 +105,7 @@ ObjTexturesDemoApp::ObjTexturesDemoApp(HINSTANCE hInstance)
 		mSunYaw = atan2f(s.x, s.z);
 	}
 	ApplyAtmospherePreset(false);
+	mShotMode = wcsstr(GetCommandLineW(), L"--lab4-shots") != nullptr;
 }
 
 void ObjTexturesDemoApp::SyncDirLightFromSunAngles()
@@ -159,6 +160,7 @@ bool ObjTexturesDemoApp::Initialize()
 	RefreshDeferredSrvs();
 	BuildDeferredGeometryPipeline();
 	SetupSceneLights();
+	BuildRtAccelerationStructures(); // Lab 4: BLAS собираются в том же init command list
 	UpdateWindowCaption();
 
 	ThrowIfFailed(mCommandList->Close());
@@ -213,6 +215,7 @@ void ObjTexturesDemoApp::OnResize()
 	if (mSrvHeap)
 		RefreshDeferredSrvs();
 	mTaaDemoCube.InvalidateTemporal();
+	mRtBoxes.InvalidateTemporal();
 	mTaaPrevViewProjInitialized = false;
 }
 
@@ -289,6 +292,8 @@ void ObjTexturesDemoApp::Update(const FrameTimer& gt)
 	mSharedConstants.PerlinFrequency = 6.0f;
 
 	mTaaDemoCube.Tick(gt.TotalTime());
+	UpdateShotScript();
+	UpdateRtShadowScene(); // Lab 4: новые трансформации → экземпляры TLAS
 
 	mDisplayFps = (dt > 1e-6f) ? (1.0f / dt) : 0.0f;
 
@@ -309,6 +314,12 @@ void ObjTexturesDemoApp::Update(const FrameTimer& gt)
 
 void ObjTexturesDemoApp::UploadSceneLights()
 {
+	// Lab 4: фонарик камеры по умолчанию выключен — в кадре один «теневой» источник.
+	if (!mFlashlightEnabled)
+	{
+		mRenderer.SetLights(nullptr, 0u);
+		return;
+	}
 	mRenderer.SetLights(mSceneLights.data(), static_cast<UINT>(mSceneLights.size()));
 }
 
@@ -876,17 +887,32 @@ void ObjTexturesDemoApp::BuildDeferredGeometryPipeline()
 
 void ObjTexturesDemoApp::UpdateWindowCaption()
 {
-	wchar_t cap[320];
-	const wchar_t* atm = !mAtmEnabled ? L"off" : (mAtmDirtyPreset ? L"dirty" : L"clean");
-	const wchar_t* aerial = mAtmAerial ? L"on" : L"off";
+	// Lab 4: состояние RT теней в заголовке окна.
+	static const wchar_t* kModeNames[] = {L"none", L"CSM", L"RT hard", L"RT soft"};
+	static const wchar_t* kViewNames[] = {L"lit", L"mask", L"radius"};
+	const int eff = EffectiveShadowMode();
+	const bool sphere = mRtLightType == RtLightType::Sphere;
+	wchar_t sizeBuf[48];
+	if (sphere)
+		swprintf_s(sizeBuf, L"sphere R=%.0f", mSphereRadius);
+	else
+		swprintf_s(sizeBuf, L"sun %.2f deg", mSunAngularRadiusDeg);
+
+	wchar_t cap[512];
 	swprintf_s(
 		cap,
-		320,
-		L"Atm %s (F2) aerial %s (F3) | F4 on/off | R %.2f (F5/F6) M %.2f (F7/F8) | sun F9/F11 F12 | %.0f FPS",
-		atm,
-		aerial,
-		mAtmRayleigh,
-		mAtmMie,
+		512,
+		L"Shadows: %s (1-4)%s | %s ([ ], O) | rays %u (J/K) | temporal %s (N) spatial %s (B) | view %s (V) | plate %.0f (PgUp/Dn) | TAA %s (Y) | %s | %.0f FPS",
+		kModeNames[eff],
+		(eff != mShadowMode) ? L"*" : L"",
+		sizeBuf,
+		mRtRaysPerPixel,
+		mRtTemporal ? L"on" : L"off",
+		mRtSpatial ? L"on" : L"off",
+		kViewNames[mShadowDebugView],
+		mPlateHeight,
+		mRenderer.TaaAccumulate() ? L"on" : L"off",
+		mRenderer.Rt().Supported() ? L"DXR 1.1" : mRenderer.Rt().Status().c_str(),
 		mDisplayFps);
 	SetWindowText(mhMainWnd, cap);
 }
@@ -936,6 +962,12 @@ LRESULT ObjTexturesDemoApp::MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 		}
 		break;
 	case WM_KEYDOWN:
+		// Lab 4: управление RT тенями (часть клавиш — с автоповтором).
+		if (HandleRtShadowKey(wParam, (lParam & 0x40000000) == 0))
+		{
+			UpdateWindowCaption();
+			return 0;
+		}
 		if ((lParam & 0x40000000) == 0)
 		{
 			// Lab 3 атмосфера на F2–F9 / F11–F12 (F1 frustum, F10 wireframe)

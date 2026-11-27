@@ -90,6 +90,10 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="src\app\RtDemoBoxes.cpp" />
+    <ClCompile Include="src\app\ObjTexturesDemoApp_RtShadows.cpp" />
+    <ClCompile Include="src\rendering\RtShadows.cpp" />
+    <ClCompile Include="src\rendering\d3d12\DxcShaderCompiler.cpp" />
     <ClCompile Include="src\app\D3d12AppBase.cpp">
       <Filter>src\app</Filter>
     </ClCompile>
@@ -161,6 +165,9 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\app\RtDemoBoxes.h" />
+    <ClInclude Include="src\rendering\RtShadows.h" />
+    <ClInclude Include="src\rendering\d3d12\DxcShaderCompiler.h" />
     <ClInclude Include="src\app\D3d12AppBase.h">
       <Filter>src\app</Filter>
     </ClInclude>
@@ -282,5 +289,16 @@
     </ItemGroup>
     <MakeDir Directories="$(OutDir)content" />
     <Copy SourceFiles="@(ContentFiles)" DestinationFolder="$(OutDir)content\%(RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- Lab 4: DXC (SM 6.5 для Inline Ray Tracing) рядом с exe. dxil.dll подписывает DXIL. -->
+  <Target Name="CopyDxcRuntime" AfterTargets="Build">
+    <PropertyGroup>
+      <DxcCompilerDll>$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxcompiler.dll</DxcCompilerDll>
+      <DxcDxilDll>$(WindowsSdkDir)Redist\D3D\x64\dxil.dll</DxcDxilDll>
+      <DxcDxilDll Condition="!Exists('$(DxcDxilDll)')">$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll</DxcDxilDll>
+    </PropertyGroup>
+    <Copy SourceFiles="$(DxcCompilerDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="Exists('$(DxcCompilerDll)')" />
+    <Copy SourceFiles="$(DxcDxilDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="Exists('$(DxcDxilDll)')" />
+    <Message Importance="high" Text="DXC runtime: $(DxcCompilerDll) / $(DxcDxilDll)" />
   </Target>
 </Project>

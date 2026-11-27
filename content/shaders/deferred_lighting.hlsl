@@ -1,4 +1,6 @@
 // deferred_lighting.hlsl — Lab 8: deferred PBR (Cook-Torrance GGX / Beckmann + IBL)
+// Lab 4 (RT тени): видимость источника из t9 (rt_shadows.hlsl) умножает ТОЛЬКО
+// прямой свет выбранного источника; IBL (окружение) и прочие огни — независимы.
 
 Texture2D    gBufAlbedo   : register(t0);
 Texture2D    gBufNormal   : register(t1);
@@ -58,6 +60,16 @@ cbuffer ShadowLightingCB : register(b1)
 	float    gCameraNear;
 	float    gShadowBias;
 	float2   gShadowMapInvSize;
+};
+
+// Lab 4 — мягкие RT тени
+Texture2D<float2> gRtShadow : register(t9); // x = видимость [0..1], y = радиус фильтра (px)
+
+cbuffer RtLightingCB : register(b2)
+{
+	float4 gRtShadowParams;     // x = режим (0 нет, 1 CSM, 2 RT hard, 3 RT soft), y = debug view, z = тип света (0 sun, 1 sphere)
+	float4 gSpherePosRadius;    // xyz = позиция сферического света, w = радиус
+	float4 gSphereColorRange;   // rgb = цвет·интенсивность, w = range
 };
 
 SamplerState gPointClamp : register(s0);
@@ -495,9 +507,31 @@ float4 PS_Light(VSQuadOut pin, float4 posSs : SV_Position) : SV_Target
 
 	float3 Lo = float3(0, 0, 0);
 
+	// Lab 4: видимость основного источника (нет / CSM / RT hard / RT soft).
+	const int shadowMode = (int)(gRtShadowParams.x + 0.5);
+	const bool sphereLight = gRtShadowParams.z > 0.5;
+	float2 rtVis = gRtShadow.Load(int3(int2(posSs.xy), 0));
+	float visibility = 1.0;
+	if (shadowMode == 1 && !sphereLight)
+		visibility = CalcDirectionalShadow(pw);
+	else if (shadowMode >= 2)
+		visibility = saturate(rtVis.x);
+
+	const int debugView = (int)(gRtShadowParams.y + 0.5);
+	if (debugView == 1)
+		return float4(visibility.xxx, 1.0); // маска видимости источника
+	if (debugView == 2)
+	{
+		// радиус фильтра (px): синий 0 → зелёный → красный = макс.
+		float r = saturate(rtVis.y / 32.0);
+		float3 heat = r < 0.5 ? lerp(float3(0.05, 0.1, 0.6), float3(0.1, 0.9, 0.2), r * 2.0)
+							  : lerp(float3(0.1, 0.9, 0.2), float3(1.0, 0.15, 0.05), (r - 0.5) * 2.0);
+		return float4(heat * (0.35 + 0.65 * visibility), 1.0);
+	}
+
 	float3 dd = gDirLightDirection.xyz;
 	float dDirs = dot(dd, dd);
-	if (dDirs > 1e-8f)
+	if (!sphereLight && dDirs > 1e-8f)
 	{
 		float3 L = normalize(-dd);
 		float3 sunCol = gDirColorIntensity.xyz * gDirColorIntensity.w;
@@ -507,8 +541,19 @@ float4 PS_Light(VSQuadOut pin, float4 posSs : SV_Position) : SV_Target
 			AtmosphereBetas(betaR, betaM);
 			sunCol *= SunExtinction(betaR, betaM, L);
 		}
-		float shadow = CalcDirectionalShadow(pw);
-		Lo += EvaluatePBR(N, V, L, albedo, roughness, metallic, sunCol, shadow);
+		Lo += EvaluatePBR(N, V, L, albedo, roughness, metallic, sunCol, visibility);
+	}
+	else if (sphereLight)
+	{
+		// Локальный сферический источник (единственный «теневой» свет в этом режиме).
+		float3 toL = gSpherePosRadius.xyz - pw;
+		float dist = length(toL);
+		if (dist > 1e-3 && dist < gSphereColorRange.w)
+		{
+			float3 L = toL / dist;
+			float att = PbrLightAttenuation(dist, gSphereColorRange.w);
+			Lo += EvaluatePBR(N, V, L, albedo, roughness, metallic, gSphereColorRange.rgb, att * visibility);
+		}
 	}
 
 	const uint MAX_L = 48u;
@@ -559,6 +604,10 @@ float4 PS_Light(VSQuadOut pin, float4 posSs : SV_Position) : SV_Target
 	}
 
 	float3 hdrLinear = Lo + EvaluateIBL(N, V, albedo, roughness, metallic, ao);
+
+	// Lab 4: излучение материала (albedo.a = 1 − e) — не зависит от тени источника.
+	const float emissive = saturate(1.0 - albedoS.a);
+	hdrLinear += albedo * emissive * 40.0;
 
 	// Атмосферная перспектива: Бугер–Ламберт–Бер + in-scatter до tone mapping.
 	if (gAtmEnabled > 0.5 && gAtmAerial > 0.5)

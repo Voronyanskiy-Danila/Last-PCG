@@ -94,6 +94,11 @@ public:
 	bool WireframeEnabled() const { return mWireframeEnabled; }
 	bool LodColorEnabled() const { return mLodColorEnabled; }
 
+	// Lab 4: высота поверхности (как в terrain_gbuffer.hlsl — bilinear по R32 карте)
+	float HeightAtWorld(float x, float z) const;
+	// Lab 4: сетка для BLAS (самый детальный LOD, 513x513), фронт треугольников — вверх.
+	void BuildRtMesh(std::vector<DirectX::XMFLOAT3>& positions, std::vector<uint32_t>& indices) const;
+
 	UINT VisiblePatchCount() const { return static_cast<UINT>(mVisible.size()); }
 	const Aabb& WorldBounds() const { return mTree.WorldBounds(); }
 	bool Ready() const { return m_pso != nullptr && m_geo != nullptr; }
@@ -112,6 +117,9 @@ private:
 	std::vector<float> mHeightCpu; // [0,1] samples, size kHeightRes^2
 	float mHeightScale = 80.f;
 	float mBaseY = 0.f;
+	DirectX::XMFLOAT3 mOriginMin = {0.f, 0.f, 0.f};
+	float mWorldSize = 1.f;
+	float SampleHeight01(float u, float v) const;
 	// Smaller → coarser patches sooner (F11 shows red/yellow farther out).
 	float mLodFactor = 0.85f;
 	// Slightly coarser for shadow casters (cheaper, still covers mountains).

@@ -565,6 +565,8 @@ void TerrainRenderer::Build(const XMFLOAT3& originMin, float worldSizeXZ, float 
 {
 	mHeightScale = heightScale;
 	mBaseY = originMin.y;
+	mOriginMin = originMin;
+	mWorldSize = worldSizeXZ;
 	if (mHeightCpu.size() != static_cast<size_t>(kHeightRes * kHeightRes))
 	{
 		mHeightCpu.assign(static_cast<size_t>(kHeightRes * kHeightRes), 0.5f);
@@ -743,5 +745,76 @@ void TerrainRenderer::DrawShadow(
 			static_cast<UINT64>(slot) * static_cast<UINT64>(m_cbElementSize);
 		cmd->SetGraphicsRootConstantBufferView(0u, gpu);
 		cmd->DrawIndexedInstanced(m_geo->IndexCount, 1u, 0u, 0, 0u);
+	}
+}
+
+// =============================================================================
+// Lab 4 — геометрия террейна для BLAS
+// =============================================================================
+
+float TerrainRenderer::SampleHeight01(float u, float v) const
+{
+	if (mHeightCpu.size() != static_cast<size_t>(kHeightRes * kHeightRes))
+		return 0.f;
+	// Линейная выборка D3D12 с clamp: центры текселей в (i + 0.5) / N.
+	const float tx = (std::min)((std::max)(u, 0.f), 1.f) * kHeightRes - 0.5f;
+	const float ty = (std::min)((std::max)(v, 0.f), 1.f) * kHeightRes - 0.5f;
+	const int x0 = static_cast<int>(std::floor(tx));
+	const int y0 = static_cast<int>(std::floor(ty));
+	const float fx = tx - static_cast<float>(x0);
+	const float fy = ty - static_cast<float>(y0);
+	auto at = [&](int x, int y) {
+		x = (std::min)((std::max)(x, 0), kHeightRes - 1);
+		y = (std::min)((std::max)(y, 0), kHeightRes - 1);
+		return mHeightCpu[static_cast<size_t>(y * kHeightRes + x)];
+	};
+	const float h0 = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * fx;
+	const float h1 = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * fx;
+	return h0 + (h1 - h0) * fy;
+}
+
+float TerrainRenderer::HeightAtWorld(float x, float z) const
+{
+	const float u = (x - mOriginMin.x) / mWorldSize;
+	const float v = (z - mOriginMin.z) / mWorldSize;
+	return mBaseY + SampleHeight01(u, v) * mHeightScale;
+}
+
+void TerrainRenderer::BuildRtMesh(std::vector<XMFLOAT3>& positions, std::vector<uint32_t>& indices) const
+{
+	// Самый детальный уровень квадродерева: 2^kMaxDepth листьев по (kGridN-1) ячеек.
+	const int cells = (1 << kMaxDepth) * (kGridN - 1);
+	const int n = cells + 1;
+	positions.resize(static_cast<size_t>(n) * n);
+	for (int j = 0; j < n; ++j)
+	{
+		for (int i = 0; i < n; ++i)
+		{
+			const float u = static_cast<float>(i) / static_cast<float>(cells);
+			const float v = static_cast<float>(j) / static_cast<float>(cells);
+			positions[static_cast<size_t>(j) * n + i] = {
+				mOriginMin.x + u * mWorldSize,
+				mBaseY + SampleHeight01(u, v) * mHeightScale,
+				mOriginMin.z + v * mWorldSize};
+		}
+	}
+	indices.clear();
+	indices.reserve(static_cast<size_t>(cells) * cells * 6u);
+	for (int j = 0; j < cells; ++j)
+	{
+		for (int i = 0; i < cells; ++i)
+		{
+			const uint32_t v00 = static_cast<uint32_t>(j * n + i);
+			const uint32_t v10 = v00 + 1u;               // +x
+			const uint32_t v01 = v00 + static_cast<uint32_t>(n); // +z
+			const uint32_t v11 = v01 + 1u;
+			// cross(e1, e2) = +Y → по часовой при взгляде сверху = front face в DXR.
+			indices.push_back(v00);
+			indices.push_back(v01);
+			indices.push_back(v10);
+			indices.push_back(v10);
+			indices.push_back(v01);
+			indices.push_back(v11);
+		}
 	}
 }

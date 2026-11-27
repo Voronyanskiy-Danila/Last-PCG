@@ -106,6 +106,12 @@ void RenderingSystem::Initialize(ID3D12Device* device, DXGI_FORMAT backBufferFor
 	BuildShadowPipeline(device);
 	m_post.Initialize(device, backBufferFormat);
 	m_taa.Initialize(device, backBufferFormat);
+
+	// Lab 4: DXR 1.1 + DXC. При отсутствии поддержки RT-режимы просто недоступны.
+	m_rtLightingCb = std::make_unique<GpuUploadBuffer<RtLightingConstants>>(device, 1u, true);
+	m_rtLightingCb->CopyData(0, RtLightingConstants{});
+	m_rt.Initialize(device);
+	OutputDebugStringW((m_rt.Status() + L"\n").c_str());
 }
 
 void RenderingSystem::LoadIblTextures(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList)
@@ -705,10 +711,16 @@ void RenderingSystem::BuildLightingPipeline(ID3D12Device* device)
 	CD3DX12_DESCRIPTOR_RANGE srvRange{};
 	srvRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 9u, 0u);
 
-	CD3DX12_ROOT_PARAMETER rp[3]{};
+	// Lab 4: t9 — видимость RT теней (отдельная таблица: слот не смежен с t0..t8).
+	CD3DX12_DESCRIPTOR_RANGE rtRange{};
+	rtRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1u, 9u);
+
+	CD3DX12_ROOT_PARAMETER rp[5]{};
 	rp[0].InitAsConstantBufferView(0, 0, D3D12_SHADER_VISIBILITY_ALL);
 	rp[1].InitAsConstantBufferView(1, 0, D3D12_SHADER_VISIBILITY_ALL);
 	rp[2].InitAsDescriptorTable(1, &srvRange, D3D12_SHADER_VISIBILITY_PIXEL);
+	rp[3].InitAsConstantBufferView(2, 0, D3D12_SHADER_VISIBILITY_PIXEL);
+	rp[4].InitAsDescriptorTable(1, &rtRange, D3D12_SHADER_VISIBILITY_PIXEL);
 
 	CD3DX12_STATIC_SAMPLER_DESC samplers[3]{};
 	samplers[0].Init(
@@ -755,7 +767,7 @@ void RenderingSystem::BuildLightingPipeline(ID3D12Device* device)
 		0);
 
 	CD3DX12_ROOT_SIGNATURE_DESC rsd{};
-	rsd.NumParameters = 3;
+	rsd.NumParameters = 5;
 	rsd.pParameters = rp;
 	rsd.NumStaticSamplers = 3;
 	rsd.pStaticSamplers = samplers;
@@ -807,6 +819,7 @@ void RenderingSystem::ResizeGBuffer(ID3D12Device* device, UINT width, UINT heigh
 	m_gbuffer.Resize(device, width, height);
 	m_post.Resize(device, width, height);
 	m_taa.Resize(device, width, height);
+	m_rt.Resize(device, width, height);
 	m_gbIsSrvReadable = false;
 }
 
@@ -870,6 +883,25 @@ void RenderingSystem::CreateDeferredSrvs(
 	m_post.CreateSrvs(device, postSrvOffset, descriptorIncrementSize, shaderVisibleSrvHeap);
 	const UINT taaSrvOffset = postSrvOffset + PostProcess::kSrvCount;
 	m_taa.CreateSrvs(device, taaSrvOffset, descriptorIncrementSize, shaderVisibleSrvHeap);
+
+	const UINT rtOffset = taaSrvOffset + TemporalAA::kSrvCount;
+	m_rt.CreateDescriptors(
+		device,
+		shaderVisibleSrvHeap,
+		rtOffset,
+		descriptorIncrementSize,
+		m_gbuffer.ColorTarget(2u),
+		GBuffer::RtFormat(2u),
+		m_gbuffer.ColorTarget(1u),
+		GBuffer::RtFormat(1u),
+		m_gbuffer.ColorTarget(3u),
+		GBuffer::RtFormat(3u));
+}
+
+void RenderingSystem::BindRtLighting(ID3D12GraphicsCommandList* cmd)
+{
+	cmd->SetGraphicsRootConstantBufferView(3u, m_rtLightingCb->Resource()->GetGPUVirtualAddress());
+	cmd->SetGraphicsRootDescriptorTable(4u, m_rt.LightingSrvGpu());
 }
 
 void RenderingSystem::BlitSceneToBackBuffer(
@@ -1058,12 +1090,15 @@ void RenderingSystem::UpdateLightingFrameConstants(
 
 void RenderingSystem::TransitionGbufferToPixelShader(ID3D12GraphicsCommandList* cmd)
 {
+	if (m_gbIsSrvReadable)
+		return;
+	// Lab 4: G-buffer читают и PS (lighting/TAA), и compute (RT тени) → оба SRV-состояния.
 	for (UINT i = 0; i < GBuffer::kRtCount; ++i)
 	{
 		auto bar = CD3DX12_RESOURCE_BARRIER::Transition(
 			m_gbuffer.ColorTarget(i),
 			D3D12_RESOURCE_STATE_RENDER_TARGET,
-			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		cmd->ResourceBarrier(1, &bar);
 	}
 	m_gbIsSrvReadable = true;
@@ -1078,7 +1113,7 @@ void RenderingSystem::TransitionGbufferToRenderTarget(ID3D12GraphicsCommandList*
 	{
 		auto bar = CD3DX12_RESOURCE_BARRIER::Transition(
 			m_gbuffer.ColorTarget(i),
-			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
 			D3D12_RESOURCE_STATE_RENDER_TARGET);
 		cmd->ResourceBarrier(1, &bar);
 	}
