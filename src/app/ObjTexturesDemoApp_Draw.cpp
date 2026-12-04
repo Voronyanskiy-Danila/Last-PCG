@@ -188,6 +188,14 @@ void ObjTexturesDemoApp::RunShadowPass()
 				XMMatrixTranspose(XMLoadFloat4x4(&shadowLit.LightViewProj[cascade]));
 			mRtBoxes.DrawShadow(cmd, lightViewProj, cascade);
 		}
+
+		// Lab 5: камень отбрасывает каскадную тень (Mesh Shader, только глубина).
+		if (mMeshletModel.Ready() && mMeshletEnabled)
+		{
+			const XMMATRIX lightViewProj =
+				XMMatrixTranspose(XMLoadFloat4x4(&shadowLit.LightViewProj[cascade]));
+			mMeshletModel.DrawShadow(cmd, lightViewProj, cascade);
+		}
 	}
 
 	mShadowDrawSlotsUsed = shadowCbSlot;
@@ -229,6 +237,9 @@ void ObjTexturesDemoApp::RunDeferredGeometryPass()
 		mRtBoxes.DrawGBuffer(cmd, view, proj, mCameraPos);
 		mRtBoxes.EndFrame(view, proj);
 	}
+
+	// Lab 5: тяжёлая модель через Mesh Pipeline (DispatchMesh) в тот же G-buffer.
+	DrawMeshletModel(cmd, view, proj);
 }
 
 void ObjTexturesDemoApp::RunDeferredLightingPass()

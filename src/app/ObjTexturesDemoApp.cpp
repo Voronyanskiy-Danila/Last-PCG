@@ -106,6 +106,9 @@ ObjTexturesDemoApp::ObjTexturesDemoApp(HINSTANCE hInstance)
 	}
 	ApplyAtmospherePreset(false);
 	mShotMode = wcsstr(GetCommandLineW(), L"--lab4-shots") != nullptr;
+	// RT включается флагом --rt; без него по умолчанию каскадные тени (CSM).
+	if (wcsstr(GetCommandLineW(), L"--rt") == nullptr)
+		mShadowMode = 1;
 }
 
 void ObjTexturesDemoApp::SyncDirLightFromSunAngles()
@@ -154,6 +157,7 @@ bool ObjTexturesDemoApp::Initialize()
 	BuildRootSignature();
 	BuildGeometryInputLayout();
 
+	// Инциализация луча
 	mRenderer.Initialize(md3dDevice.Get(), mBackBufferFormat);
 	mRenderer.LoadIblTextures(md3dDevice.Get(), mCommandList.Get());
 	mRenderer.ResizeGBuffer(md3dDevice.Get(), static_cast<UINT>(mClientWidth), static_cast<UINT>(mClientHeight));
@@ -192,8 +196,6 @@ void ObjTexturesDemoApp::CameraOrthonormalBasis(
 	const float cy = cosf(mYaw);
 	const float sy = sinf(mYaw);
 
-	// Yaw-stable FPS basis: right stays horizontal, so LookTo never gimbal-locks
-	// near ±90° pitch (world-up LookAt would collapse and twist the sky horizon).
 	outForward = XMVector3Normalize(XMVectorSet(sy * cp, sp, cy * cp, 0.f));
 	outRight = XMVector3Normalize(XMVectorSet(cy, 0.f, -sy, 0.f));
 	outUp = XMVector3Normalize(XMVector3Cross(outForward, outRight));
@@ -292,6 +294,7 @@ void ObjTexturesDemoApp::Update(const FrameTimer& gt)
 	mSharedConstants.PerlinFrequency = 6.0f;
 
 	mTaaDemoCube.Tick(gt.TotalTime());
+	UpdateMeshletModel(dt); // Lab 5: вращение модели (I)
 	UpdateShotScript();
 	UpdateRtShadowScene(); // Lab 4: новые трансформации → экземпляры TLAS
 
@@ -887,6 +890,11 @@ void ObjTexturesDemoApp::BuildDeferredGeometryPipeline()
 
 void ObjTexturesDemoApp::UpdateWindowCaption()
 {
+	if (mCaptionLab == 5)
+	{
+		UpdateMeshletCaption(); // Lab 5: Mesh Pipeline
+		return;
+	}
 	// Lab 4: состояние RT теней в заголовке окна.
 	static const wchar_t* kModeNames[] = {L"none", L"CSM", L"RT hard", L"RT soft"};
 	static const wchar_t* kViewNames[] = {L"lit", L"mask", L"radius"};
@@ -902,7 +910,7 @@ void ObjTexturesDemoApp::UpdateWindowCaption()
 	swprintf_s(
 		cap,
 		512,
-		L"Shadows: %s (1-4)%s | %s ([ ], O) | rays %u (J/K) | temporal %s (N) spatial %s (B) | view %s (V) | plate %.0f (PgUp/Dn) | TAA %s (Y) | %s | %.0f FPS",
+		L"Shadows: %s (1-4)%s | %s ([ ], O) | rays %u (J/K) | temporal %s (N) spatial %s (B) | view %s (V) | plate %.0f (PgUp/Dn) | TAA %s (Y) | %s%s | %.0f FPS",
 		kModeNames[eff],
 		(eff != mShadowMode) ? L"*" : L"",
 		sizeBuf,
@@ -913,6 +921,7 @@ void ObjTexturesDemoApp::UpdateWindowCaption()
 		mPlateHeight,
 		mRenderer.TaaAccumulate() ? L"on" : L"off",
 		mRenderer.Rt().Supported() ? L"DXR 1.1" : mRenderer.Rt().Status().c_str(),
+		mUsingWarp ? L" (WARP, CPU)" : L"",
 		mDisplayFps);
 	SetWindowText(mhMainWnd, cap);
 }
@@ -962,9 +971,16 @@ LRESULT ObjTexturesDemoApp::MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 		}
 		break;
 	case WM_KEYDOWN:
+		// Lab 5: Mesh Pipeline (M, U, I, H, X, «,» «.»).
+		if (HandleMeshletKey(wParam, (lParam & 0x40000000) == 0))
+		{
+			UpdateWindowCaption();
+			return 0;
+		}
 		// Lab 4: управление RT тенями (часть клавиш — с автоповтором).
 		if (HandleRtShadowKey(wParam, (lParam & 0x40000000) == 0))
 		{
+			mCaptionLab = 4;
 			UpdateWindowCaption();
 			return 0;
 		}

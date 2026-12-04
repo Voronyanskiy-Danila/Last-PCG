@@ -1,7 +1,3 @@
-// =============================================================================
-// RtShadows.cpp — Лабораторная 4: BLAS/TLAS + compute-проходы мягких RT теней
-// =============================================================================
-
 #include "RtShadows.h"
 
 #include "d3d12/D3d12_RenderHelpers.h"
@@ -33,6 +29,14 @@ bool RtShadows::Initialize(ID3D12Device* device)
 	m_supported = false;
 	if (!device)
 		return false;
+
+	// RT временно выключен ради скорости (на WARP он тяжёлый): без --rt не создаём
+	// ни PSO, ни BLAS/TLAS, режимы 2/3 откатываются на CSM.
+	if (wcsstr(GetCommandLineW(), L"--rt") == nullptr)
+	{
+		m_status = L"RT off (run with --rt)";
+		return false;
+	}
 
 	if (FAILED(device->QueryInterface(IID_PPV_ARGS(&m_device))))
 	{
@@ -124,6 +128,7 @@ void RtShadows::BuildPipelines()
 	ThrowIfFailed(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors));
 	ThrowIfFailed(m_device->CreateRootSignature(
 		0u, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&m_rootSig)));
+	// pso
 
 	auto build = [&](const wchar_t* entry, ComPtr<ID3D12PipelineState>& pso) {
 		DxcShaderCompiler::Bytecode bc;

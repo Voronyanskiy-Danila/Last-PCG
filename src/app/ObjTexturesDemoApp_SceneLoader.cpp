@@ -385,6 +385,11 @@ void ObjTexturesDemoApp::LoadModelAndTextures()
 	// Lab 4: площадка для RT теней (переносит туда же движущийся куб) + камера.
 	BuildRtShadowScene();
 	MoveCameraToRtArea();
+
+	// Lab 5: Sponza → meshlets → Mesh Pipeline. Флаг --lab5 сразу ставит камеру к модели.
+	LoadMeshletModel();
+	if (wcsstr(GetCommandLineW(), L"--lab5") != nullptr)
+		MoveCameraToMeshletModel();
 }
 
 void ObjTexturesDemoApp::BuildSceneInstances(

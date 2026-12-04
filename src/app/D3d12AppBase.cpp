@@ -436,23 +436,53 @@ bool D3d12AppBase::InitDirect3D()
 
 	ThrowIfFailed(CreateDXGIFactory1(IID_PPV_ARGS(&mdxgiFactory)));
 
-	// Try to create hardware device.
-	HRESULT hardwareResult = D3D12CreateDevice(
-		nullptr,             // default adapter
-		D3D_FEATURE_LEVEL_12_0,
-		IID_PPV_ARGS(&md3dDevice));
+	// Выбор устройства (Лаб. 4):
+	//   --warp : принудительно WARP — программная реализация D3D12 от Microsoft (CPU),
+	//            которая поддерживает DXR 1.1 / SM 6.x. Нужна, если у GPU нет аппаратного RT.
+	//   --hw   : только аппаратный GPU, без автоматического перехода на WARP.
+	//   по умолчанию: GPU; если у него нет DXR 1.1 — автоматически WARP.
+	const wchar_t* cmdLine = GetCommandLineW();
+	const bool forceWarp = wcsstr(cmdLine, L"--warp") != nullptr;
+	const bool forceHw = wcsstr(cmdLine, L"--hw") != nullptr;
 
-	// Fallback to WARP device.
-	if(FAILED(hardwareResult))
+	HRESULT hardwareResult = E_FAIL;
+	if (!forceWarp)
+	{
+		hardwareResult = D3D12CreateDevice(
+			nullptr,             // default adapter
+			D3D_FEATURE_LEVEL_12_0,
+			IID_PPV_ARGS(&md3dDevice));
+	}
+
+	bool useWarp = forceWarp || FAILED(hardwareResult);
+	if (!useWarp && !forceHw)
+	{
+		// Лаб. 4 нужен DXR 1.1, Лаб. 5 — Mesh Shader. Чего-то нет → WARP (умеет оба).
+		D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5{};
+		D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
+		const bool noDxr = FAILED(md3dDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof(o5))) ||
+			o5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1;
+		const bool noMesh = FAILED(md3dDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof(o7))) ||
+			o7.MeshShaderTier < D3D12_MESH_SHADER_TIER_1;
+		if (noDxr || noMesh)
+		{
+			OutputDebugStringW(L"GPU without DXR 1.1 / Mesh Shader -> switching to WARP (software D3D12)\n");
+			md3dDevice.Reset();
+			useWarp = true;
+		}
+	}
+
+	if (useWarp)
 	{
 		ComPtr<IDXGIAdapter> pWarpAdapter;
 		ThrowIfFailed(mdxgiFactory->EnumWarpAdapter(IID_PPV_ARGS(&pWarpAdapter)));
 
 		ThrowIfFailed(D3D12CreateDevice(
 			pWarpAdapter.Get(),
-			D3D_FEATURE_LEVEL_11_0,
+			D3D_FEATURE_LEVEL_12_0,
 			IID_PPV_ARGS(&md3dDevice)));
 	}
+	mUsingWarp = useWarp;
 
 	ThrowIfFailed(md3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE,
 		IID_PPV_ARGS(&mFence)));

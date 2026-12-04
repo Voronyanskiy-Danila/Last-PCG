@@ -248,6 +248,11 @@ void ObjTexturesDemoApp::MoveCameraToRtArea()
 {
 	if (!mRtSceneReady)
 		return;
+	if (mShadowModeBeforeLab5 >= 0) // возврат из Лаб. 5: включаем тени обратно
+	{
+		mShadowMode = mShadowModeBeforeLab5;
+		mShadowModeBeforeLab5 = -1;
+	}
 	const XMFLOAT3 C = mRtAreaCenter;
 	mCameraPos = {C.x - 260.f, C.y + 520.f, C.z - 1150.f};
 	const XMVECTOR dir = XMVector3Normalize(

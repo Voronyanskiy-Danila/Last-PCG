@@ -66,6 +66,10 @@ void BuildCubeVerts(std::vector<V>& v, std::vector<uint32_t>& idx)
 void RtDemoBoxes::UnitCubeMesh(std::vector<XMFLOAT3>& positions, std::vector<uint32_t>& indices)
 {
 	std::vector<V> v;
+	// BuildCubeVerts дописывает индексы в конец: без clear() в BLAS куба попадали
+	// индексы террейна (1.5M шт., почти все вне 24 вершин) → чтение за границей VB.
+	// Аппаратный GPU это прощал, WARP падает с access violation.
+	indices.clear();
 	BuildCubeVerts(v, indices);
 	positions.clear();
 	for (const V& x : v)

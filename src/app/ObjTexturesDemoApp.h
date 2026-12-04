@@ -53,6 +53,7 @@
 #include "TerrainRenderer.h"
 #include "MovingCubeRenderer.h"
 #include "RtDemoBoxes.h"
+#include "MeshletModelRenderer.h"
 
 #include <string>
 #include <unordered_map>
@@ -254,6 +255,18 @@ private:
 	void MoveCameraToRtArea();
 	bool HandleRtShadowKey(WPARAM key, bool firstPress);
 	int EffectiveShadowMode() const;
+
+	// Лабораторная 5 — Mesh Pipeline (ObjTexturesDemoApp_Meshlets.cpp)
+	void LoadMeshletModel();
+	void PlaceMeshletModel();
+	void UpdateMeshletModelTransform();
+	void UpdateMeshletModel(float dt);
+	void DrawMeshletModel(ID3D12GraphicsCommandList* cmd, CXMMATRIX view, CXMMATRIX proj);
+	void MoveCameraToMeshletModel();
+	void FocusCameraOnSelectedMeshlet();
+	void LookAtFrom(const XMFLOAT3& eye, const XMFLOAT3& target);
+	bool HandleMeshletKey(WPARAM key, bool firstPress);
+	void UpdateMeshletCaption();
 	// Скриптовые скриншоты для отчёта: запуск с флагом --lab4-shots
 	void UpdateShotScript();
 	void CaptureBackBufferIfRequested();
@@ -348,6 +361,23 @@ private:
 	bool mRtSpatial = true;
 	bool mFlashlightEnabled = false;
 	UINT mRtFrameIndex = 0u;
+	// Лабораторная 5 — тяжёлая модель через Mesh Pipeline
+	MeshletModelRenderer mMeshletModel{};
+	std::wstring mMeshletLoadError;
+	Aabb mMeshletLocalBounds{};
+	Aabb mMeshletWorldBounds{};
+	XMFLOAT3 mMeshletModelPos{};
+	float mMeshletScale = 1.f;
+	float mMeshletSpinAngle = 0.f;
+	bool mMeshletSpin = false;
+	bool mMeshletEnabled = true;
+	bool mMeshletUseMeshPipeline = true; // false → та же модель обычным VS-конвейером
+	int mMeshletMode = 0;                // MeshletModelRenderer::ViewMode
+	UINT mMeshletSelected = 0u;
+	bool mMeshletDrawnThisFrame = false;
+	int mCaptionLab = 4;                 // какой заголовок окна показывать: Лаб. 4 или 5
+	int mShadowModeBeforeLab5 = -1;      // режим теней до перехода к модели Лаб. 5 (H)
+
 	bool mShotMode = false;
 	int mShotStep = -1;
 	int mShotFrame = 0;

@@ -1,0 +1,48 @@
+Лабораторная 5 — Mesh Pipeline (Mesh Shader + meshlets)
+Модель: content/models/rock_07/rock_07.obj (камень, 14 844 треугольника)
+
+Где что в коде:
+  src/rendering/Meshlets.h/.cpp          — подготовка геометрии на CPU:
+        WeldVertices      склейка одинаковых вершин (OBJ → индексированный меш)
+        BuildMeshlets     разбиение на meshlets (≤ 64 вершины, ≤ 126 треугольников)
+        ValidateMeshlets  проверка: все треугольники на месте, локальные индексы в блоке
+  src/app/MeshletModelRenderer.h/.cpp    — GPU-буферы, Root Signature, PSO, DispatchMesh
+  content/shaders/meshlet_gbuffer.hlsl   — MS_Meshlet (Mesh Shader), PS_MeshletColor
+  content/shaders/cube_gbuffer.hlsl      — PS_Cube: существующий pixel shader (обычный вид)
+  src/app/ObjTexturesDemoApp_Meshlets.cpp — загрузка, размещение, клавиши, заголовок окна
+
+Запуск:  bin\x64\Release\DirectX12CustomLib.exe --lab5   (камера сразу у модели)
+Без Mesh Shader на видеокарте приложение само переходит на WARP (программный D3D12,
+умеет Mesh Shader tier 1). В заголовке окна: "Mesh Shader tier 1 (WARP, CPU)".
+
+Управление (состояние — в заголовке окна, он начинается с "Lab5"):
+  H        — камера к модели
+  M        — вид: обычный → цвета meshlets → один meshlet
+  , / .    — предыдущий / следующий meshlet (Shift — шаг 50)
+  F        — камера к выбранному meshlet'у (включает режим «один meshlet»)
+  U        — Mesh Pipeline (MS+PS, DispatchMesh) ↔ обычный конвейер (VS+PS, DrawIndexed)
+  I        — вращение модели (проверка реакции на преобразование объекта)
+  X        — скрыть/показать модель
+  G        — вернуться к площадке Лаб. 4 (заголовок снова про RT тени)
+  WASD, Space/Ctrl, мышь — камера
+
+В заголовке: tris / verts / meshlets и "check OK" — результат ValidateMeshlets.
+Подробная статистика при запуске пишется в отладочный вывод (OutputDebugString):
+  число вершин до и после склейки, треугольников, meshlets (полных и неполных),
+  среднее число вершин/треугольников в блоке, ошибки локальных индексов.
+
+Что показать на защите:
+  1) Подготовка геометрии: заголовок (число треугольников совпадает, check OK),
+     формат буферов — комментарий в начале Meshlets.h.
+  2) M → «один meshlet», F — камера к нему. Выбранный блок рисуется Mesh Shader'ом
+     поверх той же модели, нарисованной обычным VS-конвейером, и точно с ней совпадает.
+     , . — другие блоки; I — модель вращается, блок вместе с ней; камера — WASD/мышь.
+  3) M → «обычный» и «цвета meshlets»: модель целиком без дыр, блоки видны цветами,
+     форма не меняется. U — сравнение с обычным конвейером: картинка та же.
+
+Тени: каскадные (CSM). Камень тоже отбрасывает тень — в карту теней он рисуется
+обычным конвейером с существующим VS_CubeShadow (MeshletModelRenderer::DrawShadow).
+(Mesh Shader без pixel shader на WARP приводил к «устройство GPU приостановлено».)
+Ray tracing по умолчанию выключен ради скорости; включить — флаг --rt (для Лаб. 4).
+
+На WARP (CPU) скорость низкая — при необходимости уменьшите окно.

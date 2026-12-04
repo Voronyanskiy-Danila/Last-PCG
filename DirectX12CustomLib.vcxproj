@@ -92,6 +92,9 @@
   <ItemGroup>
     <ClCompile Include="src\app\RtDemoBoxes.cpp" />
     <ClCompile Include="src\app\ObjTexturesDemoApp_RtShadows.cpp" />
+    <ClCompile Include="src\app\ObjTexturesDemoApp_Meshlets.cpp" />
+    <ClCompile Include="src\app\MeshletModelRenderer.cpp" />
+    <ClCompile Include="src\rendering\Meshlets.cpp" />
     <ClCompile Include="src\rendering\RtShadows.cpp" />
     <ClCompile Include="src\rendering\d3d12\DxcShaderCompiler.cpp" />
     <ClCompile Include="src\app\D3d12AppBase.cpp">
@@ -167,6 +170,8 @@
   <ItemGroup>
     <ClInclude Include="src\app\RtDemoBoxes.h" />
     <ClInclude Include="src\rendering\RtShadows.h" />
+    <ClInclude Include="src\app\MeshletModelRenderer.h" />
+    <ClInclude Include="src\rendering\Meshlets.h" />
     <ClInclude Include="src\rendering\d3d12\DxcShaderCompiler.h" />
     <ClInclude Include="src\app\D3d12AppBase.h">
       <Filter>src\app</Filter>
